@@ -61,6 +61,11 @@ body[data-v=play] nav,body[data-v=host] nav,body[data-v=join] nav{display:none}
 .tvclue .cm{position:absolute;top:3vh;left:4vw;right:4vw;display:flex;justify-content:space-between;font-family:Oswald;text-transform:uppercase;font-size:clamp(16px,2.2vw,44px);color:#cdd3ff}
 .tvclue .cm b{color:var(--gold)}
 .tvclue .q{font-size:clamp(26px,4.6vw,96px)}
+.tvclue .clueimg{max-width:88%;max-height:62vh;object-fit:contain;border-radius:.6vw;box-shadow:0 1vh 3vh #0008;background:#fff;animation:pop .35s ease-out}
+.tvclue.hasimg{gap:2vh;padding-top:8vh}
+.tvclue.hasimg .q{font-size:clamp(20px,2.8vw,60px)}
+.tvclue.hasimg .ans{font-size:clamp(22px,3vw,64px)}
+.tvclue.hasimg:has(.ans) .clueimg{max-height:44vh}
 .tvclue .ans{font-family:Oswald;color:var(--gold);font-size:clamp(26px,4vw,84px);margin:0;text-shadow:3px 3px 0 #000;animation:pop .4s ease-out}
 .tvclue .who{font-size:clamp(18px,2.4vw,48px);font-weight:700;margin:0;color:var(--grn)}
 .tvclue .who.none{color:#cdd3ff}
@@ -200,10 +205,57 @@ code{background:#070c35;border-radius:4px;padding:1px 5px;font-size:.92em}
 .ednote{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .ednote span{flex:1 1 240px}
 #edGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px;padding:16px;max-width:1500px;margin:0 auto}
-#edGrid fieldset{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:12px;display:grid;gap:10px;margin:0}
+#edGrid fieldset{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:12px;display:grid;gap:10px;margin:0;align-content:start}
 #edGrid legend{font-family:Oswald;color:var(--gold);padding:0 6px}
 .edc{display:grid;gap:6px;padding:10px;background:#0a1040;border-radius:10px}
 .edc .v{display:flex;align-items:center;gap:6px;font-family:Oswald;color:var(--gold)}
 .edc .v input{width:110px}
 textarea{resize:vertical;min-height:64px}
 .setupnote{background:var(--gold);color:#1a1300;border-radius:12px;padding:14px 16px;margin:0 0 20px;max-width:720px}.setupnote code{background:#0002;color:inherit}
+.cimg{width:100%;max-height:40vh;object-fit:contain;border-radius:8px;background:#fff}
+.edimg{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.edimg img{width:100%;max-height:160px;object-fit:contain;border-radius:8px;background:#fff}
+.edimg button,.edimg .filebtn{flex:1 1 auto;min-height:40px;padding:6px 10px;font-size:14px}
+
+/* rounds, Daily Doubles, Final */
+.splash{flex:1;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:2.5vh;padding:5vh 6vw;background:radial-gradient(ellipse at 50% 40%,#1733d6,#060a2b 75%)}
+.splash .sp0{font-family:Oswald;font-size:clamp(20px,2.6vw,56px);letter-spacing:.3em;text-transform:uppercase;color:#cdd3ff}
+.splash .sp1{font-family:Oswald;font-weight:700;font-size:clamp(56px,11vw,240px);line-height:1;color:var(--gold);text-shadow:.6vw .6vw 0 #000;animation:pop .6s cubic-bezier(.2,1.6,.4,1)}
+.splash .sp2{font-family:Oswald;font-size:clamp(26px,4vw,84px);text-transform:uppercase;color:#fff}
+.splash .sp3{font-size:clamp(16px,2vw,40px);color:#cdd3ff}
+.splash.dd{background:radial-gradient(ellipse at 50% 40%,#d61773,#2b0620 75%)}
+.splash.dd .sp1{color:#fff;text-shadow:.6vw .6vw 0 #7a0040}
+.splash.final .sp1{font-size:clamp(40px,7vw,150px);color:#fff;text-transform:uppercase}
+.fchips{flex:0;justify-content:center;margin-top:2vh}
+.chip.in{background:var(--grn);color:#02210f}
+.fbar{position:absolute;left:6vw;right:6vw;bottom:5vh;height:1.4vh;background:#ffffff22;border-radius:99px;overflow:hidden}
+.fbar i{display:block;height:100%;background:var(--gold);transform-origin:left;animation:fbar 30s linear both}
+@keyframes fbar{from{transform:scaleX(1)}to{transform:scaleX(0)}}
+.tvclue .who.bad{color:var(--red)}
+.freveal .fname{font-family:Oswald;font-size:clamp(36px,6vw,130px);color:var(--gold);text-shadow:.4vw .4vw 0 #000;animation:pop .4s ease-out}
+.freveal .fsaid{font-family:'Libre Baskerville',Georgia,serif;font-size:clamp(24px,3.6vw,76px);text-transform:uppercase;text-shadow:3px 3px 0 #000;overflow-wrap:anywhere}
+.freveal .fsaid .none{color:#cdd3ff;text-transform:none}
+.freveal .fres{font-family:Oswald;font-size:clamp(20px,2.8vw,60px);padding:.6vh 2vw;border-radius:1vw;animation:pop .35s ease-out}
+.freveal .fres.right{background:var(--grn);color:#02210f}.freveal .fres.wrong{background:var(--red);color:#2a0002}
+.mini .cell.ddc{position:relative}
+.mini .cell small{position:absolute;top:2px;right:3px;font-size:9px;font-family:Inter;font-weight:700;color:#fff;background:#d61773;border-radius:4px;padding:0 3px}
+.ddpick{display:grid;gap:6px}.ddpick button{justify-content:flex-start}
+.ddset{align-items:end}.ddset label{flex:2}
+.pchips span.in{background:var(--grn);color:#02210f}
+.frow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;background:#0a1040;border-radius:10px;padding:10px}
+.frow.cur{outline:2px solid var(--gold)}
+.fsaidr{font-family:'Libre Baskerville',Georgia,serif;font-size:15px;margin-top:4px;overflow-wrap:anywhere}
+.fact{display:flex;gap:6px}.fact button{min-width:52px;font-size:20px}
+.good{color:var(--grn);font-weight:700}.badc{color:var(--red);font-weight:700}
+.meform{display:grid;gap:10px;margin:4px 0 16px}
+.meform input{font-size:24px;font-family:Oswald;text-align:center}
+.formmsg{margin:0;text-align:center;min-height:1.4em}
+.edtabs{display:flex;gap:6px;flex-wrap:wrap;max-width:1500px;margin:12px auto 0;padding:0 16px}
+.edtabs button{background:var(--panel);border:1px solid var(--line)}
+.edtabs button.on{background:var(--gold);color:#1a1300;border-color:var(--gold)}
+.edsetup{max-width:640px;grid-column:1/-1}
+.edsetup button.bad{background:var(--red)}
+.edfinal{grid-column:1/-1;max-width:760px}
+.ddbox{display:inline-flex;flex-direction:row;align-items:center;gap:6px;margin-left:auto;font-family:Inter;font-size:13px;font-weight:600;color:#cdd3ff;cursor:pointer}
+.ddbox input{width:18px;height:18px;margin:0}
+.edc.isdd{outline:2px solid #d61773}

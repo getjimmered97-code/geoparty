@@ -47,8 +47,12 @@ Import the same repo at vercel.com (**Add New → Project**), keep the framework
    - ✗ takes the points away and puts that player out for this clue. The next-fastest moves to the top, and anyone who hasn't buzzed can still buzz.
    - **Pressing early costs points:** every press before the unlock takes $100 off that player's score. It also delays their buzzer by ¼ second once it unlocks, like the real show. Your remote shows who pressed early and how many times.
    - **No one, reveal** shows the answer without changing scores.
-7. **Back to the board** for the next clue. When you're done, **End game** shows the champion on the TV. **Play again** goes back to the lobby with scores reset.
-8. **Players and scores** on your remote has −/+ for wagers and corrections, and ✕ to remove a player.
+7. **Back to the board** for the next clue.
+8. **Daily Doubles:** when you pick one, the TV flashes "Daily Double!" and your remote asks who answers (it suggests whoever got the last clue right). That player types a wager on their phone: at least $5, and up to their score or the round's top clue value, whichever is higher. You can also type it in for them. Then the clue appears with no buzzers; you mark their spoken answer ✓ or ✗ to add or subtract the wager.
+9. **Round 2:** when Round 1 is done, tap **Start Round 2**. The TV shows a Round 2 splash, then the new board. Scores carry over.
+10. **Final Geoparty:** tap **Go to Final Geoparty**. The TV shows the category and everyone wagers on their phone, from $0 up to their score (players at $0 or below can only wager $0, but still answer). Tap **Show the Final clue**: the clue appears with a 30-second bar and everyone types a response. Tap **Reveal responses**, then go player by player, lowest score first: **Show** puts their response on the TV, then ✓ or ✗ reveals their wager and new score. **Show correct response on TV** when you like, then **Final scores** crowns the champion.
+11. **Play again** goes back to the lobby with scores reset.
+12. **Players and scores** on your remote has −/+ for wagers and corrections, and ✕ to remove a player.
 
 ## Making games
 
@@ -63,8 +67,25 @@ Games are saved **on the TV computer**, in that browser. Open **Games** from the
   # Road Trips
   300 | We got lost here in 2019 | What is Moab?
   ```
-  Values count up from $200 by themselves, or put your own first. Each game holds up to 6 categories × 6 clues.
+  Values count up from $200 by themselves, or put your own first. A game can have as many categories as you like, with up to 6 clues each. The TV board shrinks its text to fit, and the remote's board scrolls sideways when there are lots.
 - You can also start from a **blank board** or a **copy of the sample**.
+- **Rounds:** the editor has **Round 1**, **Round 2** and **Final** tabs. Round 2 and the Final are optional: click **Set up Round 2** or **Add a Final** to turn them on. Games without them simply skip that part.
+- **Daily Doubles:** tick **Daily Double** on any clue. Only your remote marks those squares (with "DD"); the TV board looks normal until one is picked.
+- In the text format, `## Round 2` and `## Final` start those sections, and `[DD]` at the start of a clue makes it a Daily Double:
+  ```
+  # Pets
+  200 | Our dog's name | What is Biscuit?
+  400 | [DD] Our cat's name | What is Mittens?
+
+  ## Round 2
+  # Food
+  400 | Grandma's famous pie | What is pecan?
+
+  ## Final
+  # Family History
+  Grandma and Grandpa met in this city | What is Denver?
+  ```
+- **Photo clues:** on the edit page, every clue has **Add photo**. The photo fills the TV when the clue is picked, with any clue text underneath, and your remote shows a small copy next to the answer. Photos are shrunk when you add them and saved on the TV computer. **Export** puts them inside the game file, so they move with it. JPG and PNG work everywhere. iPhone HEIC photos may need converting first.
 - Each game has **Play this on the TV**, **Edit**, **Duplicate**, **Export** and **Delete**. On the edit page, **Edit as text** shows the whole game in the text format above.
 - You can also switch games from your remote while in the lobby.
 - To move games to another computer, **Export** them there and **Import file** on the new one.

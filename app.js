@@ -31,6 +31,8 @@ const EARLY_POINTS = 100;      // and costs this many points, every press
 const MAX_CATS = 100;          // categories per game: as many as you like (this is just a safety net against typos)
 const clampCats = v => Math.max(1, Math.min(MAX_CATS, Math.round(+v) || 1));
 const REVEAL_MS = 4500;        // how long the answer shows on the TV before the leaderboard pops up
+const INTRO_MS = 3500;         // the Round 2 splash
+const FINAL_SECONDS = 30;      // the Final's thinking-time bar
 const qr = text => { try { if (!window.qrcode) return ''; const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createSvgTag({cellSize: 4, margin: 0, scalable: true}); } catch (e) { return ''; } };
 const setHTML = (el, h) => { if (el.__h !== h) { el.__h = h; el.innerHTML = h; } };   // skip identical re-renders (keeps animations calm)
 
@@ -45,7 +47,7 @@ const SAMPLE = {cats: [
     {v: 200, q: 'This is the largest animal that has ever lived', a: 'What is the blue whale?'},
     {v: 400, q: 'A group of these birds is called a parliament', a: 'What are owls?'},
     {v: 600, q: 'This flightless bird is the fastest runner on two legs', a: 'What is the ostrich?'},
-    {v: 800, q: 'An octopus has this many hearts', a: 'What is three?'},
+    {v: 800, q: 'An octopus has this many hearts', a: 'What is three?', dd: true},
     {v: 1000, q: 'This Australian mammal lays eggs and has a duck-like bill', a: 'What is the platypus?'}]},
   {name: 'Kitchen Table', clues: [
     {v: 200, q: 'Guacamole is made mostly from this fruit', a: 'What is the avocado?'},
@@ -65,12 +67,62 @@ const SAMPLE = {cats: [
     {v: 600, q: 'This river flows north through Egypt into the Mediterranean', a: 'What is the Nile?'},
     {v: 800, q: 'This country has the most people in the world', a: 'What is India?'},
     {v: 1000, q: 'This is the smallest country in the world by area', a: 'What is Vatican City?'}]}
-]};
-const defSt = () => ({phase: 'lobby', cur: null, clueId: '', used: [], open: false, round: '', locked: [], scores: {}, reveal: null, winner: null, revealAt: 0, showKey: true, early: {}});
+], final: {cat: 'Holiday Movies', q: 'In this 1946 film, an angel named Clarence helps George Bailey and earns his wings', a: "What is It's a Wonderful Life?"}};
+const defSt = () => ({phase: 'lobby', cur: null, clueId: '', used: [], open: false, round: '', locked: [], scores: {}, reveal: null, winner: null, revealAt: 0, showKey: true, early: {},
+  rnd: 1, introAt: 0, dd: null, lastRight: null, fid: '', fw: {}, fa: {}, fres: {}, fcur: null, fshowAns: false, fclueAt: 0});
 
 let view = 'home';
 let tabRole = null;   // 'tv' | 'player' | 'host' — one role per browser tab
 const net = t => { $('#net').textContent = t || ''; };
+
+/* ================================================================ PHOTOS */
+// Clue photos live in this browser's IndexedDB (games only keep a short key like "img_xxx").
+// They're shrunk on the way in so they load instantly on the TV.
+const hasClue = cl => !!(cl && (cl.q || cl.img));
+const IDB = (() => {
+  let dbp = null;
+  const open = () => dbp || (dbp = new Promise((res, rej) => {
+    const r = indexedDB.open('geoparty', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('img');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const tx = (mode, fn) => open().then(db => new Promise((res, rej) => {
+    const t = db.transaction('img', mode), req = fn(t.objectStore('img'));
+    t.oncomplete = () => res(req && req.result); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+  }));
+  return {get: k => tx('readonly', s => s.get(k)), put: (k, v) => tx('readwrite', s => s.put(v, k)),
+    del: k => tx('readwrite', s => s.delete(k)), keys: () => tx('readonly', s => s.getAllKeys())};
+})();
+const imgURLs = {};
+async function imgURL(key) {
+  if (!key) return '';
+  if (imgURLs[key]) return imgURLs[key];
+  const b = await IDB.get(key).catch(() => null);
+  return b ? (imgURLs[key] = URL.createObjectURL(b)) : '';
+}
+function fillImgs(root) {   // <img data-img="key"> → load from IndexedDB once the element exists
+  root.querySelectorAll('img[data-img]:not([src])').forEach(el => imgURL(el.dataset.img).then(u => { if (u) el.src = u; else el.alt = 'Photo missing'; }));
+}
+async function shrinkImage(blob, max, quality) {
+  let src;
+  try { src = await createImageBitmap(blob); }
+  catch (e) {
+    src = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('unreadable')); i.src = URL.createObjectURL(blob); });
+  }
+  const w = src.width || src.naturalWidth, h = src.height || src.naturalHeight, k = Math.min(1, max / Math.max(w, h));
+  const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(src, 0, 0, c.width, c.height);
+  return new Promise(r => c.toBlob(r, 'image/jpeg', quality));
+}
+const blobToDataURL = b => new Promise((res, rej) => { const f = new FileReader(); f.onload = () => res(f.result); f.onerror = () => rej(f.error); f.readAsDataURL(b); });
+const dataURLToBlob = async d => (await fetch(d)).blob();
+const isImgData = d => typeof d === 'string' && /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(d);
+async function gcImages() {   // forget photos no saved game uses any more
+  const used = new Set();
+  GS.list.forEach(g => eachClue(g.board, cl => cl.img && used.add(cl.img)));
+  if (E) eachClue(E, cl => cl.img && used.add(cl.img));
+  for (const k of await IDB.keys().catch(() => [])) if (!used.has(k)) IDB.del(k).catch(() => {});
+}
 
 /* ========================================================== GAMES LIBRARY */
 // Every game is saved in this browser: [{id, name, updated, board}]. One is "active" (the one the host plays).
@@ -85,36 +137,85 @@ if (!gameById(GS.active)) GS.active = GS.list[0].id;
 const activeGame = () => gameById(GS.active) || GS.list[0];
 const saveGames = () => { LS.set('fj.games', GS.list); LS.set('fj.activeGame', GS.active); LS.set('fj.editing', GS.editing); };
 saveGames();
-const countClues = b => b.cats.reduce((n, c) => n + c.clues.filter(cl => cl.q).length, 0);
+// A game's board: {cats} is Round 1, plus optional r2: {cats} and final: {cat, q, a, img}. Clues can have dd: true.
+const hasR2 = b => !!(b && b.r2 && Array.isArray(b.r2.cats) && b.r2.cats.some(c => c.clues.some(hasClue)));
+const hasFinal = b => !!(b && b.final && (b.final.q || b.final.img));
+function eachClue(b, fn) {   // every clue in both rounds, plus the Final
+  if (!b) return;
+  [b, b.r2].forEach(r => r && (r.cats || []).forEach(c => (c.clues || []).forEach(fn)));
+  if (b.final) fn(b.final);
+}
+const countRound = r => r ? r.cats.reduce((n, c) => n + c.clues.filter(hasClue).length, 0) : 0;
+const countClues = b => countRound(b) + (hasR2(b) ? countRound(b.r2) : 0);
+const countDD = b => [b, b.r2].reduce((n, r) => n + (r ? r.cats.reduce((m, c) => m + c.clues.filter(cl => cl.dd && hasClue(cl)).length, 0) : 0), 0);
+const gameSummary = b => `${b.cats.length} categor${b.cats.length === 1 ? 'y' : 'ies'} · ${countClues(b)} clue${countClues(b) === 1 ? '' : 's'}${hasR2(b) ? ' · Round 2' : ''}${countDD(b) ? ` · ${countDD(b)} Daily Double${countDD(b) > 1 ? 's' : ''}` : ''}${hasFinal(b) ? ' · Final' : ''}`;
 
-// Text format: "# Category" lines, then "clue | answer" or "value | clue | answer" per line.
+// Text format:
+//   # Category                     (Round 1 categories)
+//   200 | clue | answer            ([DD] or [photo] can start the clue)
+//   ## Round 2                     (then more # categories)
+//   ## Final                       (then "# Category" and one "clue | answer" line)
+const TAG = /^\[(photo|dd|daily double)\]\s*/i;
 function parseText(t) {
-  const cats = [], warn = [];
-  let cur = null;
+  const r1 = [], r2 = [], warn = [];
+  let sect = 'r1', cur = null, final = null, sawR2 = false;
   for (const raw of String(t).split(/\r?\n/)) {
     const line = raw.trim(); if (!line) continue;
-    if (line.startsWith('#')) { cur = {name: line.replace(/^#+\s*/, ''), clues: []}; cats.push(cur); continue; }
-    if (!cur) { cur = {name: 'Category ' + (cats.length + 1), clues: []}; cats.push(cur); }
+    if (line.startsWith('##')) {
+      if (/final/i.test(line)) { sect = 'final'; final = final || {cat: '', q: '', a: ''}; }
+      else if (/2/.test(line)) { sect = 'r2'; sawR2 = true; }
+      else sect = 'r1';
+      cur = null; continue;
+    }
+    if (line.startsWith('#')) {
+      const name = line.replace(/^#+\s*/, '');
+      if (sect === 'final') final.cat = name;
+      else { cur = {name, clues: []}; (sect === 'r2' ? r2 : r1).push(cur); }
+      continue;
+    }
     let parts = line.split('|').map(x => x.trim()), v = null;
     if (parts.length >= 3 && /^\$?\d+$/.test(parts[0])) { v = +parts[0].replace('$', ''); parts = parts.slice(1); }
-    cur.clues.push({v: v ?? (cur.clues.length + 1) * 200, q: parts[0] || '', a: parts.slice(1).join(' / ')});
+    let q = parts[0] || '', photo = false, dd = false, m;
+    while ((m = q.match(TAG))) { if (/photo/i.test(m[1])) photo = true; else dd = true; q = q.slice(m[0].length); }
+    const a = parts.slice(1).join(' / ');
+    if (sect === 'final') { if (!final.q && !final.photo) Object.assign(final, {q, a, ...(photo ? {photo} : {})}); continue; }
+    const list = sect === 'r2' ? r2 : r1;
+    if (!cur) { cur = {name: 'Category ' + (list.length + 1), clues: []}; list.push(cur); }
+    cur.clues.push({v: v ?? (cur.clues.length + 1) * (sect === 'r2' ? 400 : 200), q, a, ...(photo ? {photo} : {}), ...(dd ? {dd} : {})});
   }
-  if (cats.length > MAX_CATS) warn.push(`Only the first ${MAX_CATS} categories are kept (you have ${cats.length}).`);
-  cats.slice(0, MAX_CATS).forEach(c => { if (c.clues.length > 6) warn.push(`"${c.name}" has ${c.clues.length} clues; only the first 6 are kept.`); });
-  const board = {cats: cats.slice(0, MAX_CATS).map(c => ({name: c.name, clues: c.clues.slice(0, 6)}))};
-  const noAns = board.cats.reduce((n, c) => n + c.clues.filter(cl => cl.q && !cl.a).length, 0);
+  const trim = (cats, label) => {
+    if (cats.length > MAX_CATS) warn.push(`${label}: only the first ${MAX_CATS} categories are kept.`);
+    cats.slice(0, MAX_CATS).forEach(c => { if (c.clues.length > 6) warn.push(`"${c.name}" has ${c.clues.length} clues; only the first 6 are kept.`); });
+    return cats.slice(0, MAX_CATS).map(c => ({name: c.name, clues: c.clues.slice(0, 6)}));
+  };
+  const board = {cats: trim(r1, 'Round 1')};
+  if (sawR2 && r2.length) board.r2 = {cats: trim(r2, 'Round 2')};
+  if (final && (final.q || final.photo)) board.final = final;
+  else if (final) warn.push('The Final needs a "clue | answer" line under its # category.');
+  const noAns = [board, board.r2].reduce((n, r) => n + (r ? r.cats.reduce((k, c) => k + c.clues.filter(cl => cl.q && !cl.a).length, 0) : 0), 0);
   if (noAns) warn.push(`${noAns} clue${noAns > 1 ? 's have' : ' has'} no answer yet (add "| answer" to the line).`);
   return {board, warn};
 }
-const toText = b => b.cats.map(c => '# ' + c.name + '\n' + c.clues.map(cl => `${cl.v} | ${String(cl.q).replace(/\|/g, '/')} | ${String(cl.a).replace(/\|/g, '/')}`).join('\n')).join('\n\n');
+const clueLine = cl => `${cl.v} | ${cl.dd ? '[DD] ' : ''}${cl.img ? '[photo] ' : ''}${String(cl.q).replace(/\|/g, '/')} | ${String(cl.a).replace(/\|/g, '/')}`;
+const catsText = cats => cats.map(c => '# ' + c.name + '\n' + c.clues.map(clueLine).join('\n')).join('\n\n');
+const toText = b => catsText(b.cats)
+  + (b.r2 ? '\n\n## Round 2\n\n' + catsText(b.r2.cats) : '')
+  + (b.final ? `\n\n## Final\n# ${b.final.cat || ''}\n${b.final.img ? '[photo] ' : ''}${String(b.final.q || '').replace(/\|/g, '/')} | ${String(b.final.a || '').replace(/\|/g, '/')}` : '');
 function previewText(t, el) {
   if (!t.trim()) { el.textContent = ''; return null; }
   const {board, warn} = parseText(t);
-  el.innerHTML = `<b>${board.cats.length} categor${board.cats.length === 1 ? 'y' : 'ies'}, ${countClues(board)} clues.</b> ` + warn.map(w => `<span class="warn">${esc(w)}</span>`).join(' ');
+  el.innerHTML = `<b>${esc(gameSummary(board))}.</b> ` + warn.map(w => `<span class="warn">${esc(w)}</span>`).join(' ');
   return board;
 }
-
-
+const keepPhotos = (nb, ob) => {   // after "Edit as text": a [photo] tag keeps the photo that was in the same spot
+  [[nb, ob], [nb.r2, ob && ob.r2]].forEach(([n, o]) => n && n.cats.forEach((c, ci) => c.clues.forEach((cl, ri) => {
+    const old = o && o.cats[ci]?.clues?.[ri]?.img;
+    if (cl.photo && old) cl.img = old;
+    delete cl.photo;
+  })));
+  if (nb.final) { if (nb.final.photo && ob && ob.final && ob.final.img) nb.final.img = ob.final.img; delete nb.final.photo; }
+  return nb;
+};
 
 /* ================================================================ FIREBASE */
 // Every device signs in to Firebase anonymously (no accounts) and talks through one realtime database.
@@ -155,15 +256,22 @@ function fbErr(e) {
 
 /* ================================================================ TV SERVER */
 const S = {
-  room: null, pin: null, status: '', started: false, live: false, offs: [], online: {}, remoteCount: 0, lastPub: '', lastCtl: '', pubT: null,
+  room: null, pin: null, status: '', started: false, live: false, offs: [], online: {}, remoteCount: 0, lastPub: '', lastCtl: '', pubT: null, pdata: {},
   board: activeGame().board,
   game: LS.get('gp.game', null) || {st: defSt(), players: {}, buzz: {round: '', map: {}, first: 0}}
 };
 S.game.st = {...defSt(), ...S.game.st};
 if (!S.game.buzz) S.game.buzz = {round: '', map: {}, first: 0};
 const sSave = () => LS.set('gp.game', S.game);
+const RB = () => (S.game.st.rnd === 2 && hasR2(S.board)) ? S.board.r2 : S.board;   // the board of the round being played
+const roundMax = () => Math.max(0, ...RB().cats.flatMap(c => c.clues.map(cl => +cl.v || 0)));
+const ddMaxFor = id => Math.max(S.game.st.scores[id] || 0, roundMax());              // Daily Double: up to your score or the round's top value
+const finalMaxFor = id => Math.max(0, S.game.st.scores[id] || 0);                    // Final: up to your score
+const clampAmt = (a, lo, hi) => Math.max(lo, Math.min(hi, Math.round(+a || 0)));
+const validFw = id => { const w = S.pdata[id]?.fw; return w && w.g === S.game.st.fid ? clampAmt(w.amt, 0, finalMaxFor(id)) : null; };
+const validFa = id => { const a = S.pdata[id]?.fa; return a && a.g === S.game.st.fid ? String(a.text || '').slice(0, 120) : null; };
 const sOn = id => !!S.online[id];
-const sClue = () => { const c = S.game.st.cur; return c ? S.board.cats[c.c]?.clues?.[c.r] : null; };
+const sClue = () => { const c = S.game.st.cur; return c ? RB().cats[c.c]?.clues?.[c.r] : null; };
 const sAnswer = () => sClue()?.a || '';
 const sUsed = () => { const c = S.game.st.cur; return [...new Set([...(S.game.st.used || []), c.c + '-' + c.r])]; };
 const sPlayers = () => Object.entries(S.game.players).map(([id, p]) => ({id, name: p.name, score: S.game.st.scores[id] || 0, on: sOn(id)}));
@@ -175,16 +283,21 @@ function sRanked() {
     .sort((a, b) => a.ms - b.ms);
 }
 const sSettled = () => { const b = S.game.buzz; return !!b.first && b.round === S.game.st.round && Date.now() - b.first >= BUZZ_SETTLE_MS; };
-const sBoardLeft = () => S.board.cats.reduce((n, c, ci) => n + c.clues.filter((cl, ri) => cl.q && !(S.game.st.used || []).includes(ci + '-' + ri)).length, 0);
+const sBoardLeft = () => RB().cats.reduce((n, c, ci) => n + c.clues.filter((cl, ri) => hasClue(cl) && !(S.game.st.used || []).includes(ci + '-' + ri)).length, 0);
 function sPub() {
-  const st = S.game.st, cl = sClue();
-  return {room: S.room, phase: st.phase, cur: cl ? {cat: S.board.cats[st.cur.c].name, v: cl.v} : null,
+  const st = S.game.st, cl = sClue(), fin = S.board.final;
+  return {room: S.room, phase: st.phase, cur: cl ? {cat: RB().cats[st.cur.c].name, v: cl.v} : null,
     open: st.open, round: st.round, clueId: st.clueId, locked: st.locked || [], winner: st.winner,
+    rnd: st.rnd, dd: st.dd ? {pid: st.dd.pid || '', wager: st.dd.wager ?? -1} : null, ddMax: roundMax(),
+    fid: st.fid, fcat: fin && ['fwager', 'fclue', 'freveal'].includes(st.phase) ? fin.cat || '' : '', fres: st.fres || {},
     players: sPlayers().map(({id, name, score}) => ({id, name, score}))};
 }
 function sCtl() {
-  return {room: S.room, st: S.game.st, board: S.board, players: sPlayers(), buzz: sRanked(),
-    settled: sSettled(), left: sBoardLeft(), games: GS.list.map(g => ({id: g.id, name: g.name})), active: GS.active, gameName: activeGame().name};
+  const ids = Object.keys(S.game.players);
+  return {room: S.room, st: S.game.st, board: RB(), players: sPlayers(), buzz: sRanked(),
+    settled: sSettled(), left: sBoardLeft(), games: GS.list.map(g => ({id: g.id, name: g.name})), active: GS.active, gameName: activeGame().name,
+    hasR2: hasR2(S.board), hasFinal: hasFinal(S.board), fin: S.board.final || null, ddMax: roundMax(),
+    fwIn: ids.filter(id => validFw(id) != null), faIn: ids.filter(id => validFa(id) != null)};
 }
 function broadcast() {
   if (view === 'tv') render();
@@ -193,7 +306,7 @@ function broadcast() {
     S.pubT = null;
     const base = 'rooms/' + S.room, p = JSON.stringify(sPub()), k = JSON.stringify(sCtl());
     if (p !== S.lastPub) { S.lastPub = p; rdb.ref(base + '/pub').set(JSON.parse(p)).catch(e => { S.status = fbErr(e); render(); }); }
-    if (k !== S.lastCtl) { S.lastCtl = k; rdb.ref(base + '/ctl').set(JSON.parse(k)).catch(() => {}); }
+    if (k !== S.lastCtl) { S.lastCtl = k; rdb.ref(base + '/ctl').update(JSON.parse(k)).catch(() => {}); }
   }, 30);
 }
 function sSet(patch) {
@@ -231,10 +344,16 @@ async function claimRoom() {
   await Promise.all([rdb.ref(base + '/cmds').remove(), rdb.ref(base + '/early').remove()]);   // nothing stale from before a reload
   const on = (path, ev, fn) => { const r = rdb.ref(base + '/' + path); r.on(ev, fn, e => { S.status = fbErr(e); render(); }); S.offs.push(() => r.off()); };
   on('players', 'value', s => {
-    const v = s.val() || {}, p = {};
-    for (const [id, x] of Object.entries(v)) if (x && x.name) p[id] = {name: String(x.name).slice(0, 16)};
+    const v = s.val() || {}, p = {}, pd = {};
+    for (const [id, x] of Object.entries(v)) if (x && x.name) { p[id] = {name: String(x.name).slice(0, 16)}; pd[id] = {ddw: x.ddw, fw: x.fw, fa: x.fa}; }
     const fresh = Object.keys(p).some(id => !S.game.players[id]);
-    S.game.players = p; sSave(); if (fresh) sound('join'); broadcast();
+    S.game.players = p; S.pdata = pd; sSave(); if (fresh) sound('join');
+    const st = S.game.st;   // a Daily Double wager typed on the player's phone
+    if (st.phase === 'dd' && st.dd && st.dd.pid && st.dd.wager == null) {
+      const w = pd[st.dd.pid]?.ddw;
+      if (w && w.clueId === st.clueId) { setDDWager(w.amt); return; }
+    }
+    broadcast();
   });
   on('online', 'value', s => { S.online = s.val() || {}; broadcast(); });
   on('remotes', 'value', s => {
@@ -277,30 +396,78 @@ async function sNewRoom() {
   S.status = 'Opening a new room…'; render();
   try { await claimRoom(); sSet({showKey: true}); } catch (e) { S.status = fbErr(e); render(); }
 }
+async function sendRemotePhoto(key) {   // a small copy of the clue photo for the host remote
+  if (!S.live) return;
+  const r = rdb.ref('rooms/' + S.room + '/ctl/img');
+  if (!key) { r.remove().catch(() => {}); return; }
+  try {
+    const b = await IDB.get(key); if (!b) return r.remove();
+    const small = await shrinkImage(b, 480, 0.7);
+    await r.set({key, data: await blobToDataURL(small)});
+  } catch (e) { r.remove().catch(() => {}); }
+}
+function setDDWager(amt) {
+  const st = S.game.st; if (st.phase !== 'dd' || !st.dd || !st.dd.pid) return;
+  const max = ddMaxFor(st.dd.pid);
+  sSet({phase: 'clue', dd: {pid: st.dd.pid, wager: clampAmt(amt, Math.min(5, max), max)}});
+}
 function sCmd(m) {
   const st = S.game.st, v = +(sClue()?.v) || 0, id = String(m.id || '');
-  const toBoard = {phase: 'board', cur: null, open: false, round: '', locked: [], reveal: null, winner: null};
+  const toBoard = {phase: 'board', cur: null, open: false, round: '', locked: [], reveal: null, winner: null, dd: null, introAt: 0};
+  if (['start', 'board', 'final', 'again', 'use', 'r2', 'fstart', 'freveal'].includes(m.c)) sendRemotePhoto(null);
   switch (m.c) {
     case 'start': sSet(toBoard); break;
     case 'pick': {
-      const cl = S.board.cats[m.ci]?.clues?.[m.ri];
-      if (st.phase !== 'board' || !cl || !cl.q || (st.used || []).includes(m.ci + '-' + m.ri)) return;
-      sSet({phase: 'clue', cur: {c: m.ci, r: m.ri}, clueId: newId(), open: false, round: '', locked: [], reveal: null, winner: null, early: {}});
+      const cl = RB().cats[m.ci]?.clues?.[m.ri];
+      if (st.phase !== 'board' || !hasClue(cl) || (st.used || []).includes(m.ci + '-' + m.ri)) return;
+      sendRemotePhoto(cl.img);
+      const base = {cur: {c: m.ci, r: m.ri}, clueId: newId(), open: false, round: '', locked: [], reveal: null, winner: null, early: {}, introAt: 0};
+      if (cl.dd) { sSet({...base, phase: 'dd', dd: {pid: null, wager: null}}); sound('dd'); }
+      else sSet({...base, phase: 'clue', dd: null});
       break;
     }
     case 'toggle':
-      if (st.phase !== 'clue') return;
+      if (st.phase !== 'clue' || st.dd) return;
       if (st.open) sSet({open: false}); else { sSet({open: true, round: st.round || newId()}); sound('open'); }
       break;
     case 'clearbuzz': if (st.phase === 'clue') sSet({open: false, round: ''}); break;
-    case 'right':
-      if (st.phase !== 'clue' || !S.game.players[id]) return;
-      sSet({scores: {...st.scores, [id]: (st.scores[id] || 0) + v}, phase: 'reveal', open: false, reveal: sAnswer(), winner: id, used: sUsed(), revealAt: Date.now()});
+    case 'right': {
+      if (st.phase !== 'clue' || !S.game.players[id] || (st.dd && st.dd.pid !== id)) return;
+      const val = st.dd ? +st.dd.wager || 0 : v;
+      sSet({scores: {...st.scores, [id]: (st.scores[id] || 0) + val}, phase: 'reveal', open: false, reveal: sAnswer(), winner: id, lastRight: id, used: sUsed(), revealAt: Date.now()});
       sound('right'); break;
+    }
     case 'wrong':
-      if (st.phase !== 'clue' || !S.game.players[id]) return;
-      sSet({scores: {...st.scores, [id]: (st.scores[id] || 0) - v}, locked: [...new Set([...(st.locked || []), id])]});
+      if (st.phase !== 'clue' || !S.game.players[id] || (st.dd && st.dd.pid !== id)) return;
+      if (st.dd) {   // a Daily Double has only one try
+        sSet({scores: {...st.scores, [id]: (st.scores[id] || 0) - (+st.dd.wager || 0)}, locked: [id], phase: 'reveal', open: false, reveal: sAnswer(), winner: null, used: sUsed(), revealAt: Date.now()});
+      } else sSet({scores: {...st.scores, [id]: (st.scores[id] || 0) - v}, locked: [...new Set([...(st.locked || []), id])]});
       sound('wrong'); break;
+    case 'ddpick': if (st.phase === 'dd' && S.game.players[id]) sSet({dd: {pid: id, wager: null}}); break;
+    case 'ddset': setDDWager(m.d); break;
+    case 'r2': if (hasR2(S.board)) { sSet({...toBoard, rnd: 2, used: [], introAt: Date.now()}); sound('dd'); } break;
+    case 'fstart':
+      if (!hasFinal(S.board)) return;
+      sSet({...toBoard, phase: 'fwager', fid: newId(), fw: {}, fa: {}, fres: {}, fcur: null, fshowAns: false}); sound('dd'); break;
+    case 'fclue': {   // lock the wagers, show the clue
+      if (st.phase !== 'fwager') return;
+      const fw = {}; for (const pid of Object.keys(S.game.players)) fw[pid] = validFw(pid) ?? 0;
+      sendRemotePhoto(S.board.final && S.board.final.img);
+      sSet({phase: 'fclue', fw, fclueAt: Date.now()}); sound('open'); break;
+    }
+    case 'freveal': {   // lock the answers
+      if (st.phase !== 'fclue') return;
+      const fa = {}; for (const pid of Object.keys(S.game.players)) fa[pid] = validFa(pid) ?? '';
+      sSet({phase: 'freveal', fa, fcur: null, fres: {}}); break;
+    }
+    case 'fshow': if (st.phase === 'freveal' && S.game.players[id]) sSet({fcur: id}); break;
+    case 'fjudge': {
+      if (st.phase !== 'freveal' || !S.game.players[id] || (st.fres || {})[id]) return;
+      const w = +(st.fw || {})[id] || 0, ok = !!m.v;
+      sSet({scores: {...st.scores, [id]: (st.scores[id] || 0) + (ok ? w : -w)}, fres: {...(st.fres || {}), [id]: ok ? 'right' : 'wrong'}, fcur: id});
+      sound(ok ? 'right' : 'wrong'); break;
+    }
+    case 'fans': if (st.phase === 'freveal') sSet({fshowAns: true}); break;
     case 'nobody':
       if (st.phase !== 'clue') return;
       sSet({phase: 'reveal', open: false, reveal: sAnswer(), winner: null, used: sUsed(), revealAt: Date.now()}); sound('none'); break;
@@ -327,7 +494,7 @@ function sound(k) {
     AC = AC || new (window.AudioContext || window.webkitAudioContext)();
     if (AC.state === 'suspended') AC.resume();
     const notes = {open: [[784, .09], [1047, .14]], buzz: [[196, .28, 'square']], right: [[523, .1], [659, .1], [784, .22]],
-      wrong: [[233, .38, 'sawtooth']], none: [[392, .18], [311, .3]], join: [[880, .07], [1175, .09]]}[k];
+      wrong: [[233, .38, 'sawtooth']], none: [[392, .18], [311, .3]], join: [[880, .07], [1175, .09]], dd: [[523, .12], [659, .12], [784, .12], [1047, .3]]}[k];
     let t = AC.currentTime;
     for (const [f, d, type] of notes) {
       const o = AC.createOscillator(), g = AC.createGain();
@@ -344,8 +511,8 @@ function boardHTML(board, used, pick) {
   const n = board.cats.length, rows = Math.max(1, ...board.cats.map(c => c.clues?.length || 0)), u = new Set(used || []);
   let h = `<div class="${pick ? 'mini' : 'board'}" style="--n:${n};--r:${rows}">` + board.cats.map(c => `<div class="cat">${esc(c.name)}</div>`).join('');
   for (let r = 0; r < rows; r++) board.cats.forEach((c, ci) => {
-    const cl = c.clues?.[r], k = ci + '-' + r, gone = u.has(k) || !cl || !cl.q;
-    h += pick && !gone ? `<button class="cell" data-c="pick" data-ci="${ci}" data-ri="${r}" aria-label="${esc(c.name)} for ${esc(cl.v)}">${esc(cl.v)}</button>`
+    const cl = c.clues?.[r], k = ci + '-' + r, gone = u.has(k) || !hasClue(cl);
+    h += pick && !gone ? `<button class="cell${cl.dd ? ' ddc' : ''}" data-c="pick" data-ci="${ci}" data-ri="${r}" aria-label="${esc(c.name)} for ${esc(cl.v)}${cl.dd ? ', Daily Double' : ''}">${esc(cl.v)}${cl.dd ? '<small>DD</small>' : ''}</button>`
       : `<div class="cell${gone ? ' used' : ''}">${gone ? '' : (pick ? '' : '$') + esc(cl.v)}</div>`;
   });
   return h + '</div>';
@@ -395,25 +562,55 @@ function renderTV() {
         ${hostCardHTML()}
         <p class="waiting">${S.remoteCount ? 'The host starts the game from their phone.' : 'Waiting for the host remote.'} Game: <b>${esc(activeGame().name)}</b></p>
       </div></div>`;
+  } else if (ph === 'board' && st.introAt && Date.now() - st.introAt < INTRO_MS) {
+    h = `<div class="splash"><div class="sp0">Geoparty</div><div class="sp1">Round 2</div><div class="sp3">Clue values are higher. Scores carry over.</div></div>`;
+    clearTimeout(revealTimer); revealTimer = setTimeout(render, INTRO_MS - (Date.now() - st.introAt) + 30);
   } else if (ph === 'board') {
-    h = `<div class="tvboard">${boardHTML(S.board, st.used, false)}</div>`;
+    h = `<div class="tvboard">${boardHTML(RB(), st.used, false)}</div>`;
+  } else if (ph === 'dd' && sClue()) {
+    const p = st.dd && S.game.players[st.dd.pid];
+    h = `<div class="splash dd"><div class="sp1">Daily Double!</div><div class="sp2">${esc(RB().cats[st.cur.c].name)}</div>
+      <div class="sp3">${p ? `${esc(p.name)} is making a wager…` : 'The host is choosing who answers…'}</div></div>`;
   } else if ((ph === 'clue' || ph === 'reveal') && sClue() && !(ph === 'reveal' && Date.now() - st.revealAt >= REVEAL_MS)) {
-    const cl = sClue(), cat = S.board.cats[st.cur.c];
+    const cl = sClue(), cat = RB().cats[st.cur.c], dd = st.dd, ddp = dd && S.game.players[dd.pid];
+    const val = dd ? +dd.wager || 0 : +cl.v || 0;
     let extra = '';
     if (ph === 'reveal') {
       const w = S.game.players[st.winner];
-      extra = `<p class="ans">${esc(st.reveal || '')}</p>` + (w ? `<p class="who">${esc(w.name)} +${money(+cl.v || 0)}</p>` : '<p class="who none">No one got it</p>');
+      extra = `<p class="ans">${esc(st.reveal || '')}</p>` + (w ? `<p class="who">${esc(w.name)} +${money(val)}</p>`
+        : dd && ddp ? `<p class="who bad">${esc(ddp.name)} −${money(val)}</p>` : '<p class="who none">No one got it</p>');
       clearTimeout(revealTimer); revealTimer = setTimeout(render, REVEAL_MS - (Date.now() - st.revealAt) + 30);
+    } else if (dd) {
+      extra = ddp ? `<div class="buzzname">${esc(ddp.name)} · ${money(val)}</div>` : '';
     } else {
       const top = sSettled() ? sRanked().find(p => !p.out) : null;
       extra = top ? `<div class="buzzname">${esc(top.name)}</div>` : st.open ? '<div class="openlbl">BUZZERS OPEN</div>' : '';
     }
-    h = `<div class="tvclue${ph === 'clue' && st.open ? ' open' : ''}"><div class="cm"><span>${esc(cat.name)}</span><b>$${esc(cl.v)}</b></div><p class="q">${esc(cl.q)}</p>${extra}</div>`;
+    h = `<div class="tvclue${ph === 'clue' && st.open ? ' open' : ''}${cl.img ? ' hasimg' : ''}"><div class="cm"><span>${esc(cat.name)}</span><b>${dd ? 'Daily Double' : '$' + esc(cl.v)}</b></div>${cl.img ? `<img class="clueimg" data-img="${esc(cl.img)}" alt="Clue photo">` : ''}${cl.q ? `<p class="q">${esc(cl.q)}</p>` : ''}${extra}</div>`;
+  } else if (ph === 'fwager') {
+    const fin = S.board.final || {}, ps = sPlayers();
+    h = `<div class="splash final"><div class="sp0">Final Geoparty</div><div class="sp1">${esc(fin.cat || 'Final')}</div>
+      <div class="sp3">Make your wager on your phone, up to your score.</div>
+      <div class="chips fchips">${ps.map(p => `<span class="chip${validFw(p.id) != null ? ' in' : ''}">${esc(p.name)}${validFw(p.id) != null ? ' ✓' : ''}</span>`).join('')}</div></div>`;
+  } else if (ph === 'fclue') {
+    const fin = S.board.final || {}, ps = sPlayers(), done = ps.filter(p => validFa(p.id) != null).length;
+    const gone = (Date.now() - st.fclueAt) / 1000;
+    h = `<div class="tvclue${fin.img ? ' hasimg' : ''}"><div class="cm"><span>Final Geoparty · ${esc(fin.cat || '')}</span><b>${done} of ${ps.length} answered</b></div>
+      ${fin.img ? `<img class="clueimg" data-img="${esc(fin.img)}" alt="Clue photo">` : ''}${fin.q ? `<p class="q">${esc(fin.q)}</p>` : ''}
+      <div class="fbar"><i style="animation-delay:-${Math.min(FINAL_SECONDS, gone).toFixed(2)}s"></i></div></div>`;
+  } else if (ph === 'freveal') {
+    const fin = S.board.final || {}, p = S.game.players[st.fcur], res = (st.fres || {})[st.fcur];
+    const w = +(st.fw || {})[st.fcur] || 0, said = (st.fa || {})[st.fcur];
+    h = `<div class="tvclue freveal"><div class="cm"><span>Final Geoparty · ${esc(fin.cat || '')}</span><b></b></div>
+      ${p ? `<div class="fname">${esc(p.name)}</div><div class="fsaid">${said ? esc(said) : '<span class="none">(no response)</span>'}</div>
+        ${res ? `<div class="fres ${res}">${res === 'right' ? 'Correct!' : 'Incorrect'} · wagered ${money(w)} · now ${money(S.game.st.scores[st.fcur] || 0)}</div>` : ''}`
+        : `<div class="fname">Let's see what everyone wrote…</div>`}
+      ${st.fshowAns ? `<p class="ans">Correct response: ${esc(fin.a || '')}</p>` : ''}</div>`;
   } else if (ph === 'reveal' || ph === 'scores') {
     h = leaderHTML('Leaderboard');
   } else if (ph === 'final') {
     h = finalHTML();
-  } else h = `<div class="tvboard">${boardHTML(S.board, st.used, false)}</div>`;
+  } else h = `<div class="tvboard">${boardHTML(RB(), st.used, false)}</div>`;
   if (ph !== 'lobby' && (st.showKey || !S.remoteCount)) h += `<div class="tvkey">${hostCardHTML()}</div>`;
   if (S.status) h += `<div class="tvstatus">${esc(S.status)}</div>`;
   else if (S.started && !S.live) h += `<div class="tvstatus">Opening the room…</div>`;
@@ -424,6 +621,7 @@ function renderTV() {
     <button data-tv="newroom">New room code</button>
     <a href="#games" style="color:#cdd3ff;font-size:14px">Games</a></div>`;
   setHTML(scr, h);
+  fillImgs(scr);
 }
 $('#tvScreen').addEventListener('click', e => {
   try { AC = AC || new (window.AudioContext || window.webkitAudioContext)(); if (AC.state === 'suspended') AC.resume(); } catch (x) {}
@@ -439,17 +637,22 @@ $('#tvScreen').addEventListener('click', e => {
 });
 
 /* ============================================ PHONE CLIENT (player or host remote) */
-const CL = {room: null, role: null, status: '', live: false, bye: false, denied: false, joinedOnce: false, offs: [], retryT: null};
+const CL = {room: null, role: null, status: '', live: false, bye: false, denied: false, joinedOnce: false, offs: [], retryT: null, me: {}};
 const P = {pid: null, name: LS.get('fj.name', '')};
 const CTL = LS.get('gp.ctl', null) || {room: '', pin: ''};
 let M = null;    // latest public state (players)
 let CD = null;   // latest host-remote state
 const cBase = () => 'rooms/' + CL.room;
 const normPub = v => ({room: v.room, phase: v.phase || 'lobby', cur: v.cur || null, open: !!v.open, round: v.round || '', clueId: v.clueId || '',
-  locked: arr(v.locked), winner: v.winner || null, players: arr(v.players)});
-const normBoard = b => ({cats: arr(b && b.cats).map(c => ({name: c.name || '', clues: arr(c.clues).map(cl => ({v: cl.v || 0, q: cl.q || '', a: cl.a || ''}))}))});
-const normCtl = v => ({...v, st: {...defSt(), ...(v.st || {}), used: arr(v.st && v.st.used), locked: arr(v.st && v.st.locked), scores: (v.st && v.st.scores) || {}, early: (v.st && v.st.early) || {}},
-  board: normBoard(v.board), players: arr(v.players), buzz: arr(v.buzz), games: arr(v.games)});
+  locked: arr(v.locked), winner: v.winner || null, players: arr(v.players), rnd: v.rnd || 1, ddMax: +v.ddMax || 0,
+  dd: v.dd ? {pid: v.dd.pid || null, wager: v.dd.wager >= 0 ? +v.dd.wager : null} : null, fid: v.fid || '', fcat: v.fcat || '', fres: v.fres || {}});
+const normBoard = b => ({cats: arr(b && b.cats).map(c => ({name: c.name || '', clues: arr(c.clues).map(cl => ({v: cl.v || 0, q: cl.q || '', a: cl.a || '', img: typeof cl.img === 'string' ? cl.img : '', dd: !!cl.dd}))}))});
+const normCtl = v => {
+  const st = v.st || {};
+  return {...v, st: {...defSt(), ...st, used: arr(st.used), locked: arr(st.locked), scores: st.scores || {}, early: st.early || {},
+      fw: st.fw || {}, fa: st.fa || {}, fres: st.fres || {}, dd: st.dd ? {pid: st.dd.pid || null, wager: st.dd.wager ?? null} : null},
+    board: normBoard(v.board), players: arr(v.players), buzz: arr(v.buzz), games: arr(v.games), fwIn: arr(v.fwIn), faIn: arr(v.faIn), fin: v.fin || null};
+};
 
 function clientStop() { CL.offs.forEach(f => f()); CL.offs = []; clearTimeout(CL.retryT); CL.retryT = null; CL.live = false; }
 function clientStart(room, role) {
@@ -483,6 +686,7 @@ async function clientGo() {
     try { await pWriteMe(); } catch (e) { CL.status = fbErr(e); render(); retry(5000); return; }
     on(cBase() + '/pub', 'value', s => { const v = s.val(); M = v ? normPub(v) : null; syncBuzz(); render(); });
     on(cBase() + '/players/' + myUid, 'value', s => {
+      CL.me = s.val() || {};
       if (s.exists()) CL.joinedOnce = true;
       else if (CL.joinedOnce && !CL.bye) { CL.bye = true; clientStop(); rdb.ref(cBase() + '/online/' + myUid).remove().catch(() => {}); M = null; syncBuzz(); render(); }
     });
@@ -495,7 +699,7 @@ async function clientGo() {
   CL.live = true; CL.status = ''; render();
 }
 async function pWriteMe() {
-  await rdb.ref(cBase() + '/players/' + myUid).set({name: P.name, at: TS()});
+  await rdb.ref(cBase() + '/players/' + myUid).update({name: P.name, at: TS()});
   const o = rdb.ref(cBase() + '/online/' + myUid);
   await o.onDisconnect().remove(); await o.set(true);
 }
@@ -517,6 +721,8 @@ function sendBuzz(round, ms) {
     note = `Your buzz didn't reach the TV. Tell the host your time: ${(ms / 1000).toFixed(3)} s`; paintBuzz();
   });
 }
+const meRef = () => rdb.ref(cBase() + '/players/' + myUid);
+const sendMine = obj => { if (CL.live) meRef().update(obj).catch(e => { CL.status = fbErr(e); render(); }); };
 const sendCmd = m => { if (CL.live) rdb.ref(cBase() + '/cmds').push(clean({...m, by: myUid})).catch(e => { CL.status = fbErr(e); render(); }); };
 
 /* ----- buzzer: reaction time measured on this phone ----- */
@@ -525,7 +731,7 @@ const joined = () => tabRole === 'player' && !CL.bye && !!M && M.players.some(p 
 function syncBuzz() {
   const st = M;
   if (st && st.clueId !== earlyClue) { earlyClue = st.clueId; early = 0; }
-  if (!(view === 'play' && joined() && st.phase === 'clue')) { armedRound = null; buzzState = 'off'; note = ''; paintBuzz(); return; }
+  if (!(view === 'play' && joined() && st.phase === 'clue' && !st.dd)) { armedRound = null; buzzState = 'off'; note = ''; paintBuzz(); return; }
   if (st.locked.includes(P.pid)) { armedRound = null; buzzState = 'out'; paintBuzz(); return; }
   if (st.open && st.round) {
     if (st.round === doneRound) { buzzState = 'sent'; paintBuzz(); return; }
@@ -589,19 +795,68 @@ function renderPlay() {
   const score = me?.score || 0;
   setHTML($('#meCard'), `<div class="mename">${esc(P.name)}</div><div class="merank">${me && m.players.length > 1 && m.phase !== 'lobby' ? ord(me.rank) + ' of ' + m.players.length : 'Room ' + esc(m.room || CL.room)}</div><div class="mescore${score < 0 ? ' neg' : ''}">${money(score)}</div>`);
   let s = '';
-  const v = m.cur ? money(+m.cur.v || 0) : '';
+  const dd = m.dd, mine = dd && dd.pid === P.pid, ddName = dd && dd.pid ? esc(m.players.find(p => p.id === dd.pid)?.name || 'Someone') : '';
+  const v = money(dd && dd.wager != null ? dd.wager : m.cur ? +m.cur.v || 0 : 0);
+  const fres = m.fres[P.pid];
   if (CL.status) s = `<p class="mute">${esc(CL.status)}</p>`;
   else if (m.phase === 'lobby') s = "You're in! Watch the TV. The game starts soon.";
-  else if (m.phase === 'board') s = 'The host is picking a clue…';
+  else if (m.phase === 'board') s = m.rnd === 2 ? 'Round 2! The host is picking a clue…' : 'The host is picking a clue…';
+  else if (m.phase === 'dd') s = mine ? '<span class="good">Daily Double! It\'s all yours.</span>' : dd && dd.pid ? `${ddName} has the Daily Double.` : 'Daily Double! The host is choosing who answers.';
+  else if (m.phase === 'clue' && dd) s = mine ? `<div class="mecat">Your Daily Double · <b>${v}</b></div>Say your answer out loud to the host.` : `${ddName} is answering the Daily Double for ${v}.`;
   else if (m.phase === 'clue') s = m.cur ? `<div class="mecat">${esc(m.cur.cat)} · <b>${v}</b></div>` : '';
   else if (m.phase === 'reveal') s = m.winner === P.pid ? `<span class="good">Correct! +${v}</span>`
     : m.locked.includes(P.pid) ? `<span class="badc">Not quite. −${v}</span>`
-    : m.winner ? `${esc(m.players.find(p => p.id === m.winner)?.name || 'Someone')} got it.` : 'No one got that one.';
+    : m.winner ? `${esc(m.players.find(p => p.id === m.winner)?.name || 'Someone')} got it.` : dd ? `${ddName} missed the Daily Double.` : 'No one got that one.';
   else if (m.phase === 'scores') s = me ? `You're in ${ord(me.rank)} place. Check the TV!` : '';
+  else if (m.phase === 'fwager') s = `<div class="mecat">Final Geoparty · <b>${esc(m.fcat)}</b></div>`;
+  else if (m.phase === 'fclue') s = '<div class="mecat">Final Geoparty</div>Read the clue on the TV and write your response.';
+  else if (m.phase === 'freveal') s = fres === 'right' ? '<span class="good">Your Final response was right!</span>' : fres === 'wrong' ? '<span class="badc">Your Final response was wrong.</span>' : 'Watch the TV as the responses are revealed.';
   else if (m.phase === 'final') s = me ? (me.rank === 1 ? '<span class="good">You won!</span>' : `You finished ${ord(me.rank)}.`) : 'Game over!';
   setHTML($('#meStatus'), s);
+  renderMeForm(m, score);
   paintBuzz();
 }
+// Wager and answer boxes: only rebuilt when the step changes, so typing is never interrupted.
+function renderMeForm(m, score) {
+  const box = $('#meForm');
+  let mode = '', h = '', msg = '';
+  if (!CL.status && m.phase === 'dd' && m.dd && m.dd.pid === P.pid && m.dd.wager == null) {
+    const max = Math.max(score, m.ddMax), min = Math.min(5, max);
+    mode = 'dd:' + m.clueId;
+    h = `<form class="meform" novalidate data-form="dd"><label>Your wager ($${min.toLocaleString()} to $${max.toLocaleString()})<input type="number" inputmode="numeric" min="${min}" max="${max}" step="1" required></label>
+      <button class="pri big" type="submit">Lock in wager</button><p class="mute formmsg"></p></form>`;
+  } else if (!CL.status && m.phase === 'fwager') {
+    const max = Math.max(0, score), w = CL.me.fw && CL.me.fw.g === m.fid ? CL.me.fw.amt : null;
+    mode = 'fw:' + m.fid + ':' + max;
+    h = `<form class="meform" novalidate data-form="fw"><label>Your Final wager ($0 to $${max.toLocaleString()})<input type="number" inputmode="numeric" min="0" max="${max}" step="1" required value="${w ?? ''}"></label>
+      <button class="pri big" type="submit">Lock in wager</button><p class="mute formmsg"></p></form>`;
+    msg = w != null ? `Locked in: ${money(w)}. You can change it until the clue appears.` : max === 0 ? "Your score isn't above $0, so you can only wager $0. You still get to answer!" : '';
+  } else if (!CL.status && m.phase === 'fclue') {
+    const a = CL.me.fa && CL.me.fa.g === m.fid ? CL.me.fa.text : '';
+    mode = 'fa:' + m.fid;
+    h = `<form class="meform" novalidate data-form="fa"><label>Your response<input type="text" maxlength="120" autocomplete="off" placeholder="What is…" value="${esc(a)}"></label>
+      <button class="pri big" type="submit">Send response</button><p class="mute formmsg"></p></form>`;
+    msg = a ? 'Sent! You can change it until the host reveals the responses.' : '';
+  }
+  if (box.dataset.mode !== mode) { box.dataset.mode = mode; box.innerHTML = h; }
+  const fm = box.querySelector('.formmsg'); if (fm && msg && !fm.dataset.sticky) fm.textContent = msg;
+}
+$('#meForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const f = e.target, kind = f.dataset.form, inp = f.querySelector('input'), msg = f.querySelector('.formmsg'), m = M; if (!m) return;
+  const me = m.players.find(p => p.id === P.pid), score = me?.score || 0;
+  if (kind === 'dd' || kind === 'fw') {
+    const max = kind === 'dd' ? Math.max(score, m.ddMax) : Math.max(0, score), min = kind === 'dd' ? Math.min(5, max) : 0, amt = Math.round(+inp.value);
+    if (!(amt >= min && amt <= max)) { msg.textContent = `Pick a number from $${min.toLocaleString()} to $${max.toLocaleString()}.`; return; }
+    if (kind === 'dd') { sendMine({ddw: {clueId: m.clueId, amt}}); msg.textContent = `Wager sent: ${money(amt)}. Get ready!`; }
+    else { sendMine({fw: {g: m.fid, amt}}); msg.textContent = `Locked in: ${money(amt)}. You can change it until the clue appears.`; }
+  } else if (kind === 'fa') {
+    const text = inp.value.trim().slice(0, 120);
+    if (!text) { msg.textContent = 'Type a response first.'; return; }
+    sendMine({fa: {g: m.fid, text}}); msg.textContent = 'Sent! You can change it until the host reveals the responses.';
+  }
+  try { navigator.vibrate && navigator.vibrate(30); } catch (x) {}
+});
 function renderJoin() {
   const ci = $('#joinCode'), ni = $('#joinName');
   if (document.activeElement !== ci && !ci.value) ci.value = cleanCode(params().get('r')) || LS.get('fj.lastRoom', '') || '';
@@ -640,14 +895,61 @@ function renderHostRemote() {
   const st = d.st, ph = st.phase, now = Date.now();
   let h = `<div class="ctop"><div><b>${esc(d.gameName)}</b><span>Room ${esc(d.room)} · ${d.players.length} player${d.players.length === 1 ? '' : 's'}</span></div><span class="cstat${CL.status ? ' warn' : ''}">${esc(CL.status || 'Connected')}</span></div>`;
   const cl = st.cur ? d.board.cats[st.cur.c]?.clues?.[st.cur.r] : null, cat = st.cur ? d.board.cats[st.cur.c] : null;
-  const clueBox = (withAns) => cl ? `<div class="cclue"><div class="cm"><span>${esc(cat.name)}</span><b>$${esc(cl.v)}</b></div><p class="q">${esc(cl.q)}</p>${withAns ? `<div><div class="lab">Correct response</div><div class="ansh">${esc(cl.a) || '<span class="mute">No answer saved</span>'}</div></div>` : ''}</div>` : '';
+  const photo = cl && cl.img ? (CD.img && CD.img.key === cl.img && isImgData(CD.img.data) ? `<img class="cimg" src="${esc(CD.img.data)}" alt="Clue photo">` : '<div class="lab">Photo clue (loading the photo…)</div>') : '';
+  const clueBox = (withAns) => cl ? `<div class="cclue"><div class="cm"><span>${esc(cat.name)}</span><b>${cl.dd ? 'Daily Double' : '$' + esc(cl.v)}</b></div>${photo}${cl.q ? `<p class="q">${esc(cl.q)}</p>` : ''}${withAns ? `<div><div class="lab">Correct response</div><div class="ansh">${esc(cl.a) || '<span class="mute">No answer saved</span>'}</div></div>` : ''}</div>` : '';
   if (ph === 'lobby') {
     h += `<h2>Lobby</h2><div class="pchips">${d.players.length ? d.players.map(p => `<span>${esc(p.name)}</span>`).join('') : '<span class="mute" style="background:none">No players yet: they join with the code on the TV.</span>'}</div>
       <label>Game to play<select data-c="use">${d.games.map(g => `<option value="${esc(g.id)}"${g.id === d.active ? ' selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label>
       <button class="pri big" data-c="start">Start game</button>`;
   } else if (ph === 'board') {
-    h += d.left ? `<h2>Pick a clue</h2>${d.board.cats.length > 5 ? `<div class="lab">${d.board.cats.length} categories: swipe the board sideways to see them all →</div>` : ''}${boardHTML(d.board, st.used, true)}` : '<h2>Board cleared!</h2>';
-    h += `<div class="row"><button data-c="scores">Show leaderboard</button><button class="${d.left ? '' : 'pri big'}" data-c="final">End game</button></div>`;
+    const rlab = d.hasR2 ? `Round ${st.rnd} · ` : '';
+    h += d.left ? `<h2>${rlab}Pick a clue</h2>${d.board.cats.length > 5 ? `<div class="lab">${d.board.cats.length} categories: swipe the board sideways to see them all →</div>` : ''}${boardHTML(d.board, st.used, true)}<div class="lab">Squares marked DD are Daily Doubles (only you can see that).</div>` : `<h2>${rlab}Board cleared!</h2>`;
+    const r2Next = d.hasR2 && st.rnd === 1, finNext = d.hasFinal && !r2Next;
+    h += `<div class="row"><button data-c="scores">Show leaderboard</button>
+      ${r2Next ? `<button class="${d.left ? '' : 'pri big'}" data-c="r2">Start Round 2</button>` : ''}
+      ${finNext ? `<button class="${d.left ? '' : 'pri big'}" data-c="fstart">Go to Final Geoparty</button>` : ''}
+      <button class="${d.left || r2Next || finNext ? '' : 'pri big'}" data-c="final">End game</button></div>`;
+  } else if (ph === 'dd') {
+    const who = st.dd && d.players.find(p => p.id === st.dd.pid);
+    h += `<h2>Daily Double!</h2>` + clueBox(true);
+    if (!who) {
+      const ranks = rankList(d.players), sug = st.lastRight && d.players.some(p => p.id === st.lastRight) ? st.lastRight : ranks[0]?.id;
+      h += `<div class="lab">Who answers it? Usually whoever got the last clue right.</div>
+        <div class="ddpick">${ranks.map(p => `<button class="${p.id === sug ? 'pri' : ''}" data-c="ddpick" data-id="${esc(p.id)}">${esc(p.name)} · ${money(p.score)}${p.id === st.lastRight ? ' (last right)' : ''}</button>`).join('') || '<p class="mute">No players yet.</p>'}</div>`;
+    } else {
+      const max = Math.max(who.score, d.ddMax);
+      h += `<p>Waiting for <b>${esc(who.name)}</b> to type a wager on their phone (up to ${money(max)}).</p>
+        <div class="row ddset"><label>Or enter it for them<input id="ddAmt" type="number" inputmode="numeric" min="0" max="${max}"></label><button data-c="ddset">Set wager</button></div>
+        <div class="lab">Wrong person?</div><div class="ddpick">${d.players.filter(p => p.id !== who.id).map(p => `<button data-c="ddpick" data-id="${esc(p.id)}">${esc(p.name)}</button>`).join('')}</div>`;
+    }
+  } else if (ph === 'clue' && st.dd) {
+    const who = d.players.find(p => p.id === st.dd.pid), w = +st.dd.wager || 0;
+    h += clueBox(true) + `<p><b>${esc(who?.name || '?')}</b> wagered <b>${money(w)}</b>. Read the clue, then judge their answer.</p>
+      <div class="row"><button class="ok big" data-c="right" data-id="${esc(st.dd.pid)}">✓ Right +${money(w)}</button><button class="bad big" data-c="wrong" data-id="${esc(st.dd.pid)}">✗ Wrong −${money(w)}</button></div>`;
+  } else if (ph === 'fwager') {
+    const fin = d.fin || {};
+    h += `<h2>Final Geoparty</h2><div class="cclue"><div class="cm"><span>Category</span></div><p class="q">${esc(fin.cat || '')}</p></div>
+      <div class="lab">Wagers in: ${d.fwIn.length} of ${d.players.length}</div>
+      <div class="pchips">${rankList(d.players).map(p => `<span class="${d.fwIn.includes(p.id) ? 'in' : ''}">${esc(p.name)} ${d.fwIn.includes(p.id) ? '✓' : '…'}</span>`).join('')}</div>
+      <p class="mute">Anyone who hasn't wagered when you show the clue wagers $0.</p>
+      <button class="pri big" data-c="fclue">Show the Final clue</button>`;
+  } else if (ph === 'fclue') {
+    const fin = d.fin || {};
+    const fphoto = fin.img ? (CD.img && CD.img.key === fin.img && isImgData(CD.img.data) ? `<img class="cimg" src="${esc(CD.img.data)}" alt="Clue photo">` : '<div class="lab">Photo clue (loading the photo…)</div>') : '';
+    h += `<div class="cclue"><div class="cm"><span>Final · ${esc(fin.cat || '')}</span></div>${fphoto}${fin.q ? `<p class="q">${esc(fin.q)}</p>` : ''}<div><div class="lab">Correct response</div><div class="ansh">${esc(fin.a || '')}</div></div></div>
+      <div class="lab">Responses in: ${d.faIn.length} of ${d.players.length}. The TV shows a ${FINAL_SECONDS}-second bar.</div>
+      <button class="pri big" data-c="freveal">Reveal responses</button>`;
+  } else if (ph === 'freveal') {
+    const fin = d.fin || {}, order = [...d.players].sort((a, b) => a.score - b.score);
+    h += `<h2>Final responses</h2><div class="lab">Correct response: <b>${esc(fin.a || '')}</b>. Lowest score first: show each response on the TV, then judge it.</div>`;
+    h += order.map(p => {
+      const res = st.fres[p.id], w = +st.fw[p.id] || 0, said = st.fa[p.id] || '';
+      return `<div class="frow${st.fcur === p.id ? ' cur' : ''}"><div><b>${esc(p.name)}</b> · wagered ${money(w)}<div class="fsaidr">${said ? esc(said) : '<i class="mute">(no response)</i>'}</div></div>
+        <div class="fact">${res ? `<span class="${res === 'right' ? 'good' : 'badc'}">${res === 'right' ? '✓ +' : '✗ −'}${money(w)}</span>`
+          : st.fcur === p.id ? `<button class="ok" data-c="fjudge" data-id="${esc(p.id)}" data-v="1">✓</button><button class="bad" data-c="fjudge" data-id="${esc(p.id)}" data-v="">✗</button>`
+          : `<button data-c="fshow" data-id="${esc(p.id)}">Show</button>`}</div></div>`;
+    }).join('');
+    h += `<div class="row"><button data-c="fans" ${st.fshowAns ? 'disabled' : ''}>Show correct response on TV</button><button class="pri big" data-c="final">Final scores</button></div>`;
   } else if (ph === 'clue') {
     h += clueBox(true);
     h += `<button class="big ${st.open ? 'bad' : 'ok'}" data-c="toggle">${st.open ? 'Lock buzzers' : 'Unlock buzzers'}</button>`;
@@ -666,8 +968,8 @@ function renderHostRemote() {
     if (early.length) h += `<div class="lab">Pressed early (−$${EARLY_POINTS} each): ${early.join(', ')}</div>`;
     h += `<div class="row"><button data-c="clearbuzz">Clear buzzes</button><button data-c="nobody">No one, reveal</button></div>`;
   } else if (ph === 'reveal') {
-    const w = d.players.find(p => p.id === st.winner);
-    h += clueBox(true) + `<p>${w ? `<b>${esc(w.name)}</b> got it.` : 'No one got it.'} The TV shows the answer, then the leaderboard.</p>
+    const w = d.players.find(p => p.id === st.winner), ddw = st.dd && d.players.find(p => p.id === st.dd.pid);
+    h += clueBox(true) + `<p>${w ? `<b>${esc(w.name)}</b> got it.` : ddw ? `<b>${esc(ddw.name)}</b> missed the Daily Double.` : 'No one got it.'} The TV shows the answer, then the leaderboard.</p>
       <button class="pri big" data-c="board">Back to the board</button>`;
   } else if (ph === 'scores') {
     h += `<h2>Leaderboard is up</h2><button class="pri big" data-c="board">Back to the board</button>`;
@@ -684,6 +986,7 @@ function renderHostRemote() {
     `<hr><button data-c="showkey" data-v="${st.showKey ? '' : '1'}">${st.showKey ? 'Hide host code on TV' : 'Show host code on TV'}</button>` +
     (ph !== 'lobby' ? `<button data-c="again" class="${cConfirm.again > now ? 'bad' : ''}">${cConfirm.again > now ? 'Tap again: reset scores and go to lobby' : 'Reset game and go to lobby'}</button>` : '') +
     `</details>`;
+  if (document.activeElement && document.activeElement.id === 'ddAmt' && body.contains(document.activeElement)) return;   // don't redraw while you type a wager
   setHTML(body, h);
 }
 $('#ctlBody').addEventListener('toggle', e => { if (e.target.matches('details.more')) cConfirm.open = e.target.open; }, true);
@@ -701,7 +1004,8 @@ $('#ctlBody').addEventListener('click', e => {
   const msg = {t: 'cmd', c, id};
   if (c === 'pick') { msg.ci = +b.dataset.ci; msg.ri = +b.dataset.ri; }
   if (c === 'adj') msg.d = +b.dataset.d;
-  if (c === 'showkey') msg.v = !!b.dataset.v;
+  if (c === 'showkey' || c === 'fjudge') msg.v = !!b.dataset.v;
+  if (c === 'ddset') { const a = $('#ddAmt'); if (!a || a.value === '') return; msg.d = +a.value; }
   sendCmd(msg);
   try { navigator.vibrate && navigator.vibrate(15); } catch (x) {}
 });
@@ -720,16 +1024,21 @@ function useGame(id) {
   const g = gameById(id); if (!g) return;
   GS.active = id; saveGames();
   S.board = g.board;
-  const fresh = {cur: null, clueId: '', used: [], open: false, round: '', locked: [], reveal: null, winner: null};
+  const fresh = {cur: null, clueId: '', used: [], open: false, round: '', locked: [], reveal: null, winner: null, rnd: 1, dd: null, introAt: 0};
   if (!['lobby', 'final'].includes(S.game.st.phase)) fresh.phase = 'board';   // scores are kept
+  S.game.st.rnd = 1;
   if (S.live) sSet(fresh); else { S.game.st = {...S.game.st, ...fresh}; sSave(); }
 }
 function addGame(name, board) {
   const g = {id: newId(), name: name || 'Untitled game', updated: Date.now(), board};
   GS.list.unshift(g); saveGames(); return g;
 }
-function downloadGame(g) {
-  const blob = new Blob([JSON.stringify({name: g.name, cats: g.board.cats}, null, 2)], {type: 'application/json'});
+async function downloadGame(g) {
+  const b = clone(g.board);
+  const pack = async cl => { if (cl.img) { const x = await IDB.get(cl.img).catch(() => null); if (x) cl.imgData = await blobToDataURL(x); delete cl.img; } };
+  const all = []; eachClue(b, cl => all.push(cl));
+  for (const cl of all) await pack(cl);
+  const blob = new Blob([JSON.stringify({name: g.name, ...b}, null, 2)], {type: 'application/json'});
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = (g.name.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'geoparty-game') + '.json';
@@ -744,7 +1053,7 @@ function renderGames() {
     return `<article class="gcard${active ? ' active' : ''}">
       ${active ? '<span class="badge">On the TV</span>' : ''}
       <h2>${esc(g.name)}</h2>
-      <div class="gmeta">${g.board.cats.length} categor${g.board.cats.length === 1 ? 'y' : 'ies'} · ${countClues(g.board)} clue${countClues(g.board) === 1 ? '' : 's'} · edited ${esc(date)}</div>
+      <div class="gmeta">${esc(gameSummary(g.board))} · edited ${esc(date)}</div>
       <div class="gcats">${g.board.cats.map(c => `<span>${esc(c.name || 'Untitled')}</span>`).join('')}</div>
       <div class="gact">
         ${active ? `<button class="pri" data-g="host" data-id="${g.id}">Open TV screen</button>` : `<button class="pri" data-g="use" data-id="${g.id}">Play this on the TV</button>`}
@@ -770,7 +1079,7 @@ $('#gList').addEventListener('click', e => {
       if (!GS.list.length) GS.list = [{id: newId(), name: 'Sample game', updated: Date.now(), board: clone(SAMPLE)}];
       if (GS.active === id) useGame(GS.list[0].id);
       if (GS.editing === id) GS.editing = null;
-      saveGames(); gMsg(`Deleted "${g.name}".`); renderGames();
+      saveGames(); gMsg(`Deleted "${g.name}".`); renderGames(); gcImages();
     } else { GS.confirm[id] = Date.now() + 4000; renderGames(); setTimeout(() => view === 'games' && renderGames(), 4100); }
   }
 });
@@ -788,6 +1097,7 @@ $('#gNewPanel').addEventListener('submit', e => {
   let board;
   if (how === 'text') {
     board = previewText($('#gPaste').value, $('#gPreview'));
+    if (board) keepPhotos(board, null);
     if (!board || !board.cats.length) { $('#gPreview').innerHTML = '<span class="warn">Paste or type at least one category and clue first.</span>'; return; }
   } else if (how === 'blank') board = blankBoard(clampCats($('#gN').value), +$('#gM').value);
   else board = clone(SAMPLE);
@@ -798,7 +1108,13 @@ $('#gNewPanel').addEventListener('submit', e => {
 $('#gImport').addEventListener('change', async e => {
   const f = e.target.files?.[0]; e.target.value = ''; if (!f) return;
   try {
-    const raw = JSON.parse(await f.text()), b = validBoard(raw.board || raw);
+    const raw = JSON.parse(await f.text()), src = raw.board || raw;
+    const all = []; if (Array.isArray(src.cats)) eachClue(src, cl => cl && all.push(cl));
+    for (const cl of all) {
+      if (isImgData(cl.imgData)) { const key = 'img_' + newId(); await IDB.put(key, await dataURLToBlob(cl.imgData)); cl.img = key; }
+      delete cl.imgData;
+    }
+    const b = validBoard(src);
     if (!b) throw 0;
     addGame(String(raw.name || f.name.replace(/\.json$/i, '')).slice(0, 60), b);
     gMsg(`Imported "${GS.list[0].name}".`); renderGames();
@@ -806,19 +1122,31 @@ $('#gImport').addEventListener('change', async e => {
 });
 
 /* ================================================================ EDITOR */
-let ed = null, edDirty = false, edFor = null;
-const blankClue = r => ({v: (r + 1) * 200, q: '', a: ''});
+// E is the whole game being edited; ed is the round on screen (E itself for Round 1, E.r2 for Round 2).
+let E = null, ed = null, edTab = 1, edDirty = false, edFor = null;
+const blankClue = (r, base = 200) => ({v: (r + 1) * base, q: '', a: ''});
+const validClue = (cl, r, base) => ({v: +cl?.v || (r + 1) * base, q: String(cl?.q ?? ''), a: String(cl?.a ?? ''),
+  ...(typeof cl?.img === 'string' && cl.img ? {img: cl.img} : {}), ...(cl?.dd ? {dd: true} : {})});
+const validCats = (cats, base) => cats.slice(0, MAX_CATS).map(c => ({name: String(c?.name ?? ''), clues: (Array.isArray(c?.clues) ? c.clues : []).slice(0, 6).map((cl, r) => validClue(cl, r, base))}));
 function validBoard(b) {
   if (!b || !Array.isArray(b.cats) || !b.cats.length) return null;
-  return {cats: b.cats.slice(0, MAX_CATS).map(c => ({name: String(c?.name ?? ''), clues: (Array.isArray(c?.clues) ? c.clues : []).slice(0, 6).map((cl, r) => ({v: +cl?.v || (r + 1) * 200, q: String(cl?.q ?? ''), a: String(cl?.a ?? '')}))}))};
+  const out = {cats: validCats(b.cats, 200)};
+  if (b.r2 && Array.isArray(b.r2.cats) && b.r2.cats.length) out.r2 = {cats: validCats(b.r2.cats, 400)};
+  if (b.final && typeof b.final === 'object') out.final = {cat: String(b.final.cat ?? ''), q: String(b.final.q ?? ''), a: String(b.final.a ?? ''), ...(typeof b.final.img === 'string' && b.final.img ? {img: b.final.img} : {})};
+  return out;
 }
 const edGame = () => gameById(GS.editing) || activeGame();
+function setTab(t) {
+  edTab = t;
+  ed = t === 1 ? E : t === 2 ? E.r2 || null : null;
+  drawEd();
+}
 function loadEd() {
   const g = edGame();
-  if (edDirty && ed && edFor === g.id) { edNote(); return; }
-  edDirty = false; edFor = g.id; ed = clone(g.board);
+  if (edDirty && E && edFor === g.id) { edNote(); return; }
+  edDirty = false; edFor = g.id; E = clone(g.board);
   $('#edTitle').value = g.name; $('#edPaste').hidden = true;
-  drawEd(); edNote(); $('#edStatus').textContent = 'All changes saved';
+  setTab(1); edNote(); $('#edStatus').textContent = 'All changes saved';
 }
 function edNote() {
   const n = $('#edNote');
@@ -831,31 +1159,101 @@ $('#edNote').addEventListener('click', e => {
   if (edDirty) save();
   useGame(edFor); location.hash = 'tv';
 });
+const photoBox = (img, attrs) => `<div class="edimg">${img ? `<img data-img="${esc(img)}" alt="Clue photo"><button type="button" data-imgdel ${attrs}>Remove photo</button>` : ''}<label class="filebtn">${img ? 'Change photo' : 'Add photo'}<input type="file" accept="image/*" data-imgadd ${attrs}></label></div>`;
 function drawEd() {
+  const r2 = !!E.r2, fin = !!E.final;
+  $('#edTabs').innerHTML = [[1, 'Round 1'], [2, r2 ? 'Round 2' : 'Round 2 (off)'], ['final', fin ? 'Final' : 'Final (off)']]
+    .map(([t, l]) => `<button type="button" role="tab" aria-selected="${edTab === t}" class="${edTab === t ? 'on' : ''}" data-tab="${t}">${l}</button>`).join('');
+  const sizeOn = !!ed;
+  $('#edNL').hidden = $('#edML').hidden = !sizeOn;
+  if (edTab === 'final') {
+    $('#edGrid').innerHTML = fin ? `<fieldset class="edfinal"><legend>Final Geoparty</legend>
+        <p class="mute">Everyone wagers on their phone after seeing the category, then writes a response to this one clue.</p>
+        <label>Category<input data-ff="cat" value="${esc(E.final.cat || '')}" placeholder="Category name"></label>
+        ${photoBox(E.final.img, 'data-final="1"')}
+        <label>Clue<textarea data-ff="q" placeholder="${E.final.img ? 'Text under the photo (optional)' : "Clue (what's read aloud)"}">${esc(E.final.q || '')}</textarea></label>
+        <label>Correct response<input data-ff="a" value="${esc(E.final.a || '')}" placeholder="Correct response"></label>
+        <button type="button" data-final-off>Remove the Final</button></fieldset>`
+      : `<div class="edsetup panel"><h2>No Final round</h2><p>Add one clue that everyone answers at the end, after wagering on their phones.</p><button class="pri" type="button" data-final-on>Add a Final</button></div>`;
+    fillImgs($('#edGrid')); return;
+  }
+  if (!ed) {
+    $('#edGrid').innerHTML = `<div class="edsetup panel"><h2>No Round 2</h2><p>Round 2 is a second board that starts when you finish Round 1. Scores carry over, and clue values are usually doubled.</p>
+      <button class="pri" type="button" data-r2-on>Set up Round 2</button><p class="mute">It starts with the same number of categories and clues as Round 1, worth $400 to $${(E.cats[0]?.clues.length || 5) * 400}.</p></div>`;
+    return;
+  }
   const n = ed.cats.length, m = Math.max(1, ...ed.cats.map(c => c.clues.length));
   if (document.activeElement !== $('#edN')) $('#edN').value = n;
   $('#edM').innerHTML = [1, 2, 3, 4, 5, 6].map(i => `<option${i === m ? ' selected' : ''}>${i}</option>`).join('');
   $('#edGrid').innerHTML = ed.cats.map((c, ci) => `<fieldset><legend>Category ${ci + 1}</legend>
     <input data-f="name" data-c="${ci}" value="${esc(c.name)}" placeholder="Category name" aria-label="Category ${ci + 1} name">
-    ${c.clues.map((cl, ri) => `<div class="edc"><div class="v">$<input type="number" inputmode="numeric" min="0" step="100" data-f="v" data-c="${ci}" data-r="${ri}" value="${esc(cl.v)}" aria-label="Value"></div>
-      <textarea data-f="q" data-c="${ci}" data-r="${ri}" placeholder="Clue (what's read aloud)" aria-label="Clue">${esc(cl.q)}</textarea>
+    ${c.clues.map((cl, ri) => `<div class="edc${cl.dd ? ' isdd' : ''}"><div class="v">$<input type="number" inputmode="numeric" min="0" step="100" data-f="v" data-c="${ci}" data-r="${ri}" value="${esc(cl.v)}" aria-label="Value">
+        <label class="ddbox"><input type="checkbox" data-dd data-c="${ci}" data-r="${ri}"${cl.dd ? ' checked' : ''}> Daily Double</label></div>
+      ${photoBox(cl.img, `data-c="${ci}" data-r="${ri}"`)}
+      <textarea data-f="q" data-c="${ci}" data-r="${ri}" placeholder="${cl.img ? 'Text under the photo (optional)' : "Clue (what's read aloud)"}" aria-label="Clue">${esc(cl.q)}</textarea>
       <input data-f="a" data-c="${ci}" data-r="${ri}" value="${esc(cl.a)}" placeholder="Correct response" aria-label="Correct response"></div>`).join('')}
-  </fieldset>`).join('');
+  </fieldset>`).join('') + (edTab === 2 ? '<div class="edsetup"><button type="button" data-r2-off>Remove Round 2</button></div>' : '');
+  fillImgs($('#edGrid'));
 }
 const dirty = () => { edDirty = true; $('#edStatus').textContent = 'Unsaved changes'; };
+$('#edTabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (b) setTab(b.dataset.tab === 'final' ? 'final' : +b.dataset.tab); });
 $('#edGrid').addEventListener('input', e => {
-  const t = e.target, f = t.dataset.f; if (!f || !ed) return;
+  const t = e.target;
+  if (t.dataset.ff && E.final) { E.final[t.dataset.ff] = t.value; dirty(); return; }
+  const f = t.dataset.f; if (!f || !ed) return;
   const c = ed.cats[+t.dataset.c];
   if (f === 'name') c.name = t.value; else c.clues[+t.dataset.r][f] = t.value;
   dirty();
 });
 $('#edTitle').addEventListener('input', dirty);
+$('#edGrid').addEventListener('change', async e => {
+  const t = e.target;
+  if (t.matches('input[data-dd]')) {
+    const cl = ed.cats[+t.dataset.c].clues[+t.dataset.r];
+    if (t.checked) cl.dd = true; else delete cl.dd;
+    t.closest('.edc').classList.toggle('isdd', t.checked); dirty(); return;
+  }
+  if (!t.matches('input[data-imgadd]')) return;
+  const f = t.files?.[0]; t.value = ''; if (!f) return;
+  $('#edStatus').textContent = 'Adding photo…';
+  try {
+    const small = await shrinkImage(f, 1600, 0.85);
+    if (!small) throw new Error('unreadable');
+    const key = 'img_' + newId();
+    await IDB.put(key, small);
+    if (t.dataset.final) E.final.img = key; else ed.cats[+t.dataset.c].clues[+t.dataset.r].img = key;
+    dirty(); drawEd();
+  } catch (x) {
+    $('#edStatus').textContent = "Couldn't read that photo. Try a JPG or PNG (iPhone HEIC photos may need converting first).";
+  }
+});
+$('#edGrid').addEventListener('click', e => {
+  const t = e.target;
+  if (t.closest('[data-imgdel]')) {
+    const b = t.closest('[data-imgdel]');
+    if (b.dataset.final) delete E.final.img; else delete ed.cats[+b.dataset.c].clues[+b.dataset.r].img;
+    dirty(); drawEd();
+  } else if (t.closest('[data-r2-on]')) {
+    const n = E.cats.length, m = Math.max(1, ...E.cats.map(c => c.clues.length));
+    E.r2 = {cats: Array.from({length: n}, () => ({name: '', clues: Array.from({length: m}, (_, r) => blankClue(r, 400))}))};
+    dirty(); setTab(2);
+  } else if (t.closest('[data-r2-off]')) {
+    if (!t.dataset.sure) { t.dataset.sure = '1'; t.textContent = 'Click again to delete all of Round 2'; t.classList.add('bad'); return; }
+    delete E.r2; dirty(); setTab(2);
+  } else if (t.closest('[data-final-on]')) {
+    E.final = {cat: '', q: '', a: ''}; dirty(); drawEd();
+  } else if (t.closest('[data-final-off]')) {
+    if (!t.dataset.sure) { t.dataset.sure = '1'; t.textContent = 'Click again to delete the Final'; t.classList.add('bad'); return; }
+    delete E.final; dirty(); drawEd();
+  }
+});
 function resizeEd() {
-  const n = clampCats($('#edN').value), m = +$('#edM').value;
+  if (!ed) return;
+  const n = clampCats($('#edN').value), m = +$('#edM').value, base = edTab === 2 ? 400 : 200;
   $('#edN').value = n;
   while (ed.cats.length < n) ed.cats.push({name: '', clues: []});
   ed.cats.length = n;
-  ed.cats.forEach(c => { while (c.clues.length < m) c.clues.push(blankClue(c.clues.length)); c.clues.length = m; });
+  ed.cats.forEach(c => { while (c.clues.length < m) c.clues.push(blankClue(c.clues.length, base)); c.clues.length = m; });
   dirty(); drawEd();
 }
 $('#edN').addEventListener('change', resizeEd);
@@ -863,24 +1261,32 @@ $('#edM').addEventListener('change', resizeEd);
 function save() {
   const g = gameById(edFor);
   if (!g) { $('#edStatus').textContent = 'This game was deleted. Go back to Games.'; return; }
-  g.board = {cats: ed.cats.map(c => ({name: c.name.trim(), clues: c.clues.map(cl => ({v: +cl.v || 0, q: String(cl.q).trim(), a: String(cl.a).trim()}))}))};
+  const cleanCats = cats => cats.map(c => ({name: c.name.trim(), clues: c.clues.map(cl => ({v: +cl.v || 0, q: String(cl.q).trim(), a: String(cl.a).trim(), ...(cl.img ? {img: cl.img} : {}), ...(cl.dd ? {dd: true} : {})}))}));
+  const b = {cats: cleanCats(E.cats)};
+  if (E.r2) b.r2 = {cats: cleanCats(E.r2.cats)};
+  if (E.final) b.final = {cat: String(E.final.cat || '').trim(), q: String(E.final.q || '').trim(), a: String(E.final.a || '').trim(), ...(E.final.img ? {img: E.final.img} : {})};
+  g.board = b;
   g.name = $('#edTitle').value.trim() || 'Untitled game';
   g.updated = Date.now(); saveGames();
   edDirty = false;
   if (g.id === GS.active) { S.board = g.board; if (tabRole === 'tv') broadcast(); }
-  $('#edStatus').textContent = 'Saved' + (g.id === GS.active && tabRole === 'tv' ? ' — the TV board is updated' : '');
+  const warn = [];
+  if (E.r2 && !hasR2(b)) warn.push("Round 2 has no clues yet, so it won't be played.");
+  if (E.final && !hasFinal(b)) warn.push("The Final has no clue yet, so it won't be played.");
+  $('#edStatus').textContent = 'Saved' + (g.id === GS.active && tabRole === 'tv' ? ' — the TV board is updated' : '') + (warn.length ? '. ' + warn.join(' ') : '');
 }
 $('#edSave').addEventListener('click', save);
 addEventListener('keydown', e => { if (view === 'edit' && (e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save(); } });
 $('#edPasteBtn').addEventListener('click', () => {
-  $('#edPaste').hidden = false; $('#edPasteText').value = toText(ed); $('#edPastePreview').textContent = ''; $('#edPasteText').focus();
+  $('#edPaste').hidden = false; $('#edPasteText').value = toText(E); $('#edPastePreview').textContent = ''; $('#edPasteText').focus();
 });
 $('#edPasteText').addEventListener('input', () => previewText($('#edPasteText').value, $('#edPastePreview')));
 $('#edPasteCancel').addEventListener('click', () => { $('#edPaste').hidden = true; });
 $('#edPasteApply').addEventListener('click', () => {
   const b = previewText($('#edPasteText').value, $('#edPastePreview'));
   if (!b || !b.cats.length) { $('#edPastePreview').innerHTML = '<span class="warn">Nothing to apply yet.</span>'; return; }
-  ed = b; drawEd(); dirty(); $('#edPaste').hidden = true; $('#edStatus').textContent = 'Applied — press Save to keep it';
+  E = keepPhotos(b, E); dirty(); $('#edPaste').hidden = true; setTab(edTab);
+  $('#edStatus').textContent = 'Applied — press Save to keep it';
 });
 
 

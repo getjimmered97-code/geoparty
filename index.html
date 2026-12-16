@@ -48,6 +48,7 @@
 <section data-v="play" hidden class="phone">
   <div id="meCard" class="mecard"></div>
   <div id="meStatus" class="mestatus" aria-live="polite"></div>
+  <div id="meForm"></div>
   <div class="buzzwrap" id="buzzWrap" hidden>
     <button id="buzz" class="buzz" type="button">LOCKED</button>
     <p id="buzzMsg" aria-live="polite"></p>
@@ -93,7 +94,17 @@ This dog chewed Grandma's slippers | Who is Biscuit?
 Our first goldfish was named this | What is Bubbles?
 
 # Road Trips
-300 | We got lost here in 2019 | What is Moab?</pre>
+300 | We got lost here in 2019 | What is Moab?
+800 | [DD] This uncle once drove us to the wrong airport | Who is Uncle Ray?
+
+## Round 2
+# Holidays
+400 | We open presents on this night | What is Christmas Eve?
+
+## Final
+# Family History
+Grandma and Grandpa met in this city | What is Denver?</pre>
+        <p>Start a clue with <code>[DD]</code> to make it a Daily Double. <code>## Round 2</code> and <code>## Final</code> are optional.</p>
       </div>
       <textarea id="gPaste" rows="12" placeholder="# Category name&#10;clue | answer&#10;clue | answer"></textarea>
       <p id="gPreview" class="mute" aria-live="polite"></p>
@@ -112,15 +123,16 @@ Our first goldfish was named this | What is Bubbles?
   <div class="edtop">
     <a href="#games" class="back">← Games</a>
     <label class="title">Game name<input id="edTitle" maxlength="60"></label>
-    <label>Categories<input id="edN" type="number" inputmode="numeric" min="1"></label>
-    <label>Clues each<select id="edM"></select></label>
+    <label id="edNL">Categories<input id="edN" type="number" inputmode="numeric" min="1"></label>
+    <label id="edML">Clues each<select id="edM"></select></label>
     <button id="edPasteBtn" type="button">Edit as text</button>
     <button class="pri" id="edSave" type="button">Save</button>
     <span id="edStatus"></span>
   </div>
+  <div id="edTabs" class="edtabs" role="tablist" aria-label="Rounds"></div>
   <div id="edNote" class="ednote" hidden></div>
   <div id="edPaste" class="panel edpaste" hidden>
-    <p class="mute">Every clue as text: <code># Category</code> lines, then <code>value | clue | answer</code>. Change anything, then Apply.</p>
+    <p class="mute">The whole game as text: <code># Category</code> lines, then <code>value | clue | answer</code>. <code>## Round 2</code> and <code>## Final</code> start those sections. A clue starting with <code>[DD]</code> is a Daily Double; <code>[photo]</code> keeps that clue's photo. Change anything, then Apply.</p>
     <textarea id="edPasteText" rows="14"></textarea>
     <p id="edPastePreview" class="mute" aria-live="polite"></p>
     <div class="row"><button type="button" id="edPasteCancel">Cancel</button><button class="pri" type="button" id="edPasteApply">Apply</button></div>
