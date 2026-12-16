@@ -1,0 +1,53 @@
+{
+  "rules": {
+    "rooms": {
+      "$room": {
+        ".read": "auth != null && data.child('meta/tv').val() === auth.uid",
+        ".write": "auth != null && $room.matches(/^[0-9]{4}$/) && (!data.exists() || data.child('meta/tv').val() === auth.uid || data.child('meta/at').val() < now - 43200000)",
+        "meta": {
+          ".read": "auth != null"
+        },
+        "pub": {
+          ".read": "auth != null"
+        },
+        "ctl": {
+          ".read": "auth != null && data.parent().child('remotes/' + auth.uid + '/pin').exists() && data.parent().child('remotes/' + auth.uid + '/pin').val() === data.parent().child('secret/pin').val()"
+        },
+        "remotes": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid && newData.child('pin').val() === root.child('rooms/' + $room + '/secret/pin').val()"
+          }
+        },
+        "players": {
+          "$uid": {
+            ".read": "auth != null && auth.uid === $uid",
+            ".write": "auth != null && auth.uid === $uid",
+            ".validate": "newData.child('name').isString() && newData.child('name').val().length > 0 && newData.child('name').val().length <= 16"
+          }
+        },
+        "online": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid",
+            ".validate": "newData.isBoolean()"
+          }
+        },
+        "buzz": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid",
+            ".validate": "newData.child('round').isString() && newData.child('ms').isNumber()"
+          }
+        },
+        "early": {
+          "$id": {
+            ".write": "auth != null && !data.exists() && newData.child('uid').val() === auth.uid"
+          }
+        },
+        "cmds": {
+          "$id": {
+            ".write": "auth != null && !data.exists() && newData.child('by').val() === auth.uid && root.child('rooms/' + $room + '/remotes/' + auth.uid + '/pin').exists() && root.child('rooms/' + $room + '/remotes/' + auth.uid + '/pin').val() === root.child('rooms/' + $room + '/secret/pin').val()"
+          }
+        }
+      }
+    }
+  }
+}
