@@ -99,7 +99,7 @@ Our first goldfish was named this | What is Bubbles?
       <p id="gPreview" class="mute" aria-live="polite"></p>
     </div>
     <div id="gBlank" class="row" hidden>
-      <label>Categories<select id="gN"><option>1</option><option>2</option><option>3</option><option>4</option><option selected>5</option><option>6</option></select></label>
+      <label>Categories<input id="gN" type="number" inputmode="numeric" min="1" value="5"></label>
       <label>Clues each<select id="gM"><option>1</option><option>2</option><option>3</option><option>4</option><option selected>5</option><option>6</option></select></label>
     </div>
     <div class="row"><button type="button" id="gCancel">Cancel</button><button class="pri" type="submit">Create and edit</button></div>
@@ -112,7 +112,7 @@ Our first goldfish was named this | What is Bubbles?
   <div class="edtop">
     <a href="#games" class="back">← Games</a>
     <label class="title">Game name<input id="edTitle" maxlength="60"></label>
-    <label>Categories<select id="edN"></select></label>
+    <label>Categories<input id="edN" type="number" inputmode="numeric" min="1"></label>
     <label>Clues each<select id="edM"></select></label>
     <button id="edPasteBtn" type="button">Edit as text</button>
     <button class="pri" id="edSave" type="button">Save</button>

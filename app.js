@@ -28,6 +28,8 @@ const VIEWS = ['home', 'tv', 'join', 'play', 'host', 'games', 'edit'];
 const BUZZ_SETTLE_MS = 1500;   // the TV waits this long after the first buzz for slower phones
 const EARLY_PENALTY_MS = 250;  // pressing before unlock also delays your buzzer this much
 const EARLY_POINTS = 100;      // and costs this many points, every press
+const MAX_CATS = 100;          // categories per game: as many as you like (this is just a safety net against typos)
+const clampCats = v => Math.max(1, Math.min(MAX_CATS, Math.round(+v) || 1));
 const REVEAL_MS = 4500;        // how long the answer shows on the TV before the leaderboard pops up
 const qr = text => { try { if (!window.qrcode) return ''; const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createSvgTag({cellSize: 4, margin: 0, scalable: true}); } catch (e) { return ''; } };
 const setHTML = (el, h) => { if (el.__h !== h) { el.__h = h; el.innerHTML = h; } };   // skip identical re-renders (keeps animations calm)
@@ -97,9 +99,9 @@ function parseText(t) {
     if (parts.length >= 3 && /^\$?\d+$/.test(parts[0])) { v = +parts[0].replace('$', ''); parts = parts.slice(1); }
     cur.clues.push({v: v ?? (cur.clues.length + 1) * 200, q: parts[0] || '', a: parts.slice(1).join(' / ')});
   }
-  if (cats.length > 6) warn.push(`Only the first 6 categories fit on the board (you have ${cats.length}).`);
-  cats.slice(0, 6).forEach(c => { if (c.clues.length > 6) warn.push(`"${c.name}" has ${c.clues.length} clues; only the first 6 are kept.`); });
-  const board = {cats: cats.slice(0, 6).map(c => ({name: c.name, clues: c.clues.slice(0, 6)}))};
+  if (cats.length > MAX_CATS) warn.push(`Only the first ${MAX_CATS} categories are kept (you have ${cats.length}).`);
+  cats.slice(0, MAX_CATS).forEach(c => { if (c.clues.length > 6) warn.push(`"${c.name}" has ${c.clues.length} clues; only the first 6 are kept.`); });
+  const board = {cats: cats.slice(0, MAX_CATS).map(c => ({name: c.name, clues: c.clues.slice(0, 6)}))};
   const noAns = board.cats.reduce((n, c) => n + c.clues.filter(cl => cl.q && !cl.a).length, 0);
   if (noAns) warn.push(`${noAns} clue${noAns > 1 ? 's have' : ' has'} no answer yet (add "| answer" to the line).`);
   return {board, warn};
@@ -644,7 +646,7 @@ function renderHostRemote() {
       <label>Game to play<select data-c="use">${d.games.map(g => `<option value="${esc(g.id)}"${g.id === d.active ? ' selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label>
       <button class="pri big" data-c="start">Start game</button>`;
   } else if (ph === 'board') {
-    h += d.left ? `<h2>Pick a clue</h2>${boardHTML(d.board, st.used, true)}` : '<h2>Board cleared!</h2>';
+    h += d.left ? `<h2>Pick a clue</h2>${d.board.cats.length > 5 ? `<div class="lab">${d.board.cats.length} categories: swipe the board sideways to see them all →</div>` : ''}${boardHTML(d.board, st.used, true)}` : '<h2>Board cleared!</h2>';
     h += `<div class="row"><button data-c="scores">Show leaderboard</button><button class="${d.left ? '' : 'pri big'}" data-c="final">End game</button></div>`;
   } else if (ph === 'clue') {
     h += clueBox(true);
@@ -787,7 +789,7 @@ $('#gNewPanel').addEventListener('submit', e => {
   if (how === 'text') {
     board = previewText($('#gPaste').value, $('#gPreview'));
     if (!board || !board.cats.length) { $('#gPreview').innerHTML = '<span class="warn">Paste or type at least one category and clue first.</span>'; return; }
-  } else if (how === 'blank') board = blankBoard(+$('#gN').value, +$('#gM').value);
+  } else if (how === 'blank') board = blankBoard(clampCats($('#gN').value), +$('#gM').value);
   else board = clone(SAMPLE);
   const g = addGame(name, board);
   $('#gNewPanel').reset(); $('#gPreview').textContent = ''; $('#gNewPanel').hidden = true;
@@ -808,7 +810,7 @@ let ed = null, edDirty = false, edFor = null;
 const blankClue = r => ({v: (r + 1) * 200, q: '', a: ''});
 function validBoard(b) {
   if (!b || !Array.isArray(b.cats) || !b.cats.length) return null;
-  return {cats: b.cats.slice(0, 6).map(c => ({name: String(c?.name ?? ''), clues: (Array.isArray(c?.clues) ? c.clues : []).slice(0, 6).map((cl, r) => ({v: +cl?.v || (r + 1) * 200, q: String(cl?.q ?? ''), a: String(cl?.a ?? '')}))}))};
+  return {cats: b.cats.slice(0, MAX_CATS).map(c => ({name: String(c?.name ?? ''), clues: (Array.isArray(c?.clues) ? c.clues : []).slice(0, 6).map((cl, r) => ({v: +cl?.v || (r + 1) * 200, q: String(cl?.q ?? ''), a: String(cl?.a ?? '')}))}))};
 }
 const edGame = () => gameById(GS.editing) || activeGame();
 function loadEd() {
@@ -831,7 +833,7 @@ $('#edNote').addEventListener('click', e => {
 });
 function drawEd() {
   const n = ed.cats.length, m = Math.max(1, ...ed.cats.map(c => c.clues.length));
-  $('#edN').innerHTML = [1, 2, 3, 4, 5, 6].map(i => `<option${i === n ? ' selected' : ''}>${i}</option>`).join('');
+  if (document.activeElement !== $('#edN')) $('#edN').value = n;
   $('#edM').innerHTML = [1, 2, 3, 4, 5, 6].map(i => `<option${i === m ? ' selected' : ''}>${i}</option>`).join('');
   $('#edGrid').innerHTML = ed.cats.map((c, ci) => `<fieldset><legend>Category ${ci + 1}</legend>
     <input data-f="name" data-c="${ci}" value="${esc(c.name)}" placeholder="Category name" aria-label="Category ${ci + 1} name">
@@ -849,7 +851,8 @@ $('#edGrid').addEventListener('input', e => {
 });
 $('#edTitle').addEventListener('input', dirty);
 function resizeEd() {
-  const n = +$('#edN').value, m = +$('#edM').value;
+  const n = clampCats($('#edN').value), m = +$('#edM').value;
+  $('#edN').value = n;
   while (ed.cats.length < n) ed.cats.push({name: '', clues: []});
   ed.cats.length = n;
   ed.cats.forEach(c => { while (c.clues.length < m) c.clues.push(blankClue(c.clues.length)); c.clues.length = m; });
