@@ -6,7 +6,10 @@
    - Players' phones (#join → #play) show their score, rank and buzzer.
    Devices talk through a free Firebase Realtime Database (set up once: see README and firebase-config.js).
    Buzzes are ranked by each player's own reaction time, measured on their phone from the
-   moment their buzzer visibly unlocked to the moment they pressed it. */
+   moment their buzzer visibly unlocked ON THAT PHONE to the moment they pressed it. When the
+   host unlocks doesn't matter, so a phone that gets the unlock late isn't charged for the delay.
+   Each phone also tells the TV when the unlock reached it, and the TV waits for slow phones
+   before naming the fastest player (see sSettleAt). */
 (() => {
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -25,7 +28,9 @@ const cleanPin = s => String(s || '').replace(/\D/g, '').slice(0, 6);
 const base = () => location.origin + location.pathname;
 const params = () => new URLSearchParams(location.search);
 const VIEWS = ['home', 'tv', 'join', 'play', 'host', 'games', 'edit'];
-const BUZZ_SETTLE_MS = 1500;   // the TV waits this long after the first buzz for slower phones
+const BUZZ_SETTLE_MS = 2500;   // the TV waits at least this long after the first buzz for slower phones
+const BUZZ_MAX_WAIT_MS = 6000; // ...and at most this long, even if a phone never reports in
+const BUZZ_UPLINK_MS = 1200;   // extra allowance for a slow phone's buzz to travel back to the TV
 const EARLY_PENALTY_MS = 250;  // pressing before unlock also delays your buzzer this much
 const EARLY_POINTS = 100;      // and costs this many points, every press
 const MAX_CATS = 100;          // categories per game: as many as you like (this is just a safety net against typos)
@@ -255,13 +260,16 @@ function fbErr(e) {
 }
 
 /* ================================================================ TV SERVER */
+// map: real buzzes (ms after that phone's own unlock) · seen: when each phone's unlock report reached the TV
+// seenT: last report id per phone · openAt: when the TV unlocked · first: when the first buzz arrived
+function newBuzz(round) { return {round, map: {}, first: 0, seen: {}, seenT: {}, openAt: 0}; }
 const S = {
-  room: null, pin: null, status: '', started: false, live: false, offs: [], online: {}, remoteCount: 0, lastPub: '', lastCtl: '', pubT: null, pdata: {},
+  room: null, pin: null, status: '', started: false, live: false, offs: [], online: {}, remoteCount: 0, lastPub: '', lastCtl: '', pubT: null, settleT: null, pdata: {},
   board: activeGame().board,
-  game: LS.get('gp.game', null) || {st: defSt(), players: {}, buzz: {round: '', map: {}, first: 0}}
+  game: LS.get('gp.game', null) || {st: defSt(), players: {}, buzz: newBuzz('')}
 };
 S.game.st = {...defSt(), ...S.game.st};
-if (!S.game.buzz) S.game.buzz = {round: '', map: {}, first: 0};
+S.game.buzz = {...newBuzz(''), ...(S.game.buzz || {})};
 const sSave = () => LS.set('gp.game', S.game);
 const RB = () => (S.game.st.rnd === 2 && hasR2(S.board)) ? S.board.r2 : S.board;   // the board of the round being played
 const roundMax = () => Math.max(0, ...RB().cats.flatMap(c => c.clues.map(cl => +cl.v || 0)));
@@ -279,10 +287,39 @@ function sRanked() {
   const st = S.game.st, b = S.game.buzz;
   if (!st.round || b.round !== st.round) return [];
   return Object.entries(b.map).filter(([id]) => S.game.players[id])
-    .map(([id, ms]) => ({id, ms, name: S.game.players[id].name, out: (st.locked || []).includes(id)}))
+    .map(([id, ms]) => ({id, ms, name: S.game.players[id].name, out: (st.locked || []).includes(id), lag: sLag(id)}))
     .sort((a, b) => a.ms - b.ms);
 }
-const sSettled = () => { const b = S.game.buzz; return !!b.first && b.round === S.game.st.round && Date.now() - b.first >= BUZZ_SETTLE_MS; };
+// How long the unlock took to reach a phone and be reported back (TV → phone → TV), in ms. Null if unknown.
+const sLag = id => { const b = S.game.buzz, t = b.seen[id]; return t && b.openAt && t >= b.openAt ? t - b.openAt : null; };
+// Players who could still buzz but haven't yet
+const sPending = () => { const st = S.game.st, b = S.game.buzz;
+  return Object.keys(S.game.players).filter(id => sOn(id) && !(st.locked || []).includes(id) && !(id in b.map)); };
+// When the TV may name the fastest player. Each phone that hasn't buzzed yet gets its own window:
+// it could only still win by pressing within the leader's time after ITS unlock, so we wait until
+// (when its unlock report arrived) + (leader's time) + (travel allowance). A phone that never
+// reported its unlock gets the full maximum wait. If everyone who can buzz has buzzed, no wait.
+function sSettleAt() {
+  const st = S.game.st, b = S.game.buzz;
+  if (!b.first || b.round !== st.round) return null;
+  const lead = sRanked().find(p => !p.out);
+  if (!lead) return null;
+  const pend = sPending();
+  if (!pend.length) return b.first;
+  let at = b.first + BUZZ_SETTLE_MS;
+  for (const id of pend) at = Math.max(at, b.seen[id] ? b.seen[id] + lead.ms + BUZZ_UPLINK_MS : b.first + BUZZ_MAX_WAIT_MS);
+  return Math.min(at, b.first + BUZZ_MAX_WAIT_MS);
+}
+const sSettled = () => { const at = sSettleAt(); return at != null && Date.now() >= at; };
+// Re-check when the current wait ends, so the TV names the winner (with a sound) right on time.
+function sArmSettle() {
+  clearTimeout(S.settleT);
+  const at = sSettleAt(), rd = S.game.st.round;
+  if (at == null) return;
+  const left = at - Date.now();
+  if (left <= 0) { if (S.game.buzz.named !== rd) { S.game.buzz.named = rd; sound('buzz'); } return; }
+  S.settleT = setTimeout(() => { if (S.game.st.round === rd) { broadcast(); sArmSettle(); } }, left + 30);
+}
 const sBoardLeft = () => RB().cats.reduce((n, c, ci) => n + c.clues.filter((cl, ri) => hasClue(cl) && !(S.game.st.used || []).includes(ci + '-' + ri)).length, 0);
 function sPub() {
   const st = S.game.st, cl = sClue(), fin = S.board.final;
@@ -295,7 +332,7 @@ function sPub() {
 function sCtl() {
   const ids = Object.keys(S.game.players);
   return {room: S.room, st: S.game.st, board: RB(), players: sPlayers(), buzz: sRanked(),
-    settled: sSettled(), left: sBoardLeft(), games: GS.list.map(g => ({id: g.id, name: g.name})), active: GS.active, gameName: activeGame().name,
+    settled: sSettled(), waitFor: sSettled() ? [] : sPending().map(id => S.game.players[id].name), left: sBoardLeft(), games: GS.list.map(g => ({id: g.id, name: g.name})), active: GS.active, gameName: activeGame().name,
     hasR2: hasR2(S.board), hasFinal: hasFinal(S.board), fin: S.board.final || null, ddMax: roundMax(),
     fwIn: ids.filter(id => validFw(id) != null), faIn: ids.filter(id => validFa(id) != null)};
 }
@@ -311,8 +348,8 @@ function broadcast() {
 }
 function sSet(patch) {
   const st = {...S.game.st, ...patch};
-  if (st.round !== S.game.buzz.round) S.game.buzz = {round: st.round, map: {}, first: 0};
-  S.game.st = st; sSave(); broadcast();
+  if (st.round !== S.game.buzz.round) S.game.buzz = newBuzz(st.round);
+  S.game.st = st; sSave(); broadcast(); sArmSettle();
 }
 function serverStart() {
   if (tabRole && tabRole !== 'tv') return false;
@@ -355,7 +392,7 @@ async function claimRoom() {
     }
     broadcast();
   });
-  on('online', 'value', s => { S.online = s.val() || {}; broadcast(); });
+  on('online', 'value', s => { S.online = s.val() || {}; broadcast(); sArmSettle(); });
   on('remotes', 'value', s => {
     const n = Object.values(s.val() || {}).filter(r => r && r.on && String(r.pin) === S.pin).length;
     const more = n > S.remoteCount; S.remoteCount = n;
@@ -372,15 +409,17 @@ function recordBuzz(pid, b) {
   const st = S.game.st;
   // A buzz counts if it belongs to the current round, even if it lands after the host locked.
   if (!b.round || b.round !== st.round || st.phase !== 'clue' || (st.locked || []).includes(pid) || !S.game.players[pid]) return;
-  if (S.game.buzz.round !== st.round) S.game.buzz = {round: st.round, map: {}, first: 0};
-  if (pid in S.game.buzz.map) return;
-  S.game.buzz.map[pid] = Math.max(0, Math.min(60000, Math.round(+b.ms || 0)));
-  if (!S.game.buzz.first) {
-    S.game.buzz.first = Date.now();
-    const rd = st.round;
-    setTimeout(() => { if (S.game.st.round === rd) { broadcast(); sound('buzz'); } }, BUZZ_SETTLE_MS + 30);
+  if (S.game.buzz.round !== st.round) S.game.buzz = newBuzz(st.round);
+  const bz = S.game.buzz;
+  if (pid in bz.map) return;
+  if (+b.ms < 0) {   // not a buzz: this phone reporting that the unlock reached it
+    if (b.t && bz.seenT[pid] === b.t) return;
+    bz.seenT[pid] = b.t || 0; bz.seen[pid] = Date.now();
+    sArmSettle(); broadcast(); return;
   }
-  sSave(); broadcast();
+  bz.map[pid] = Math.max(0, Math.min(60000, Math.round(+b.ms || 0)));
+  if (!bz.first) bz.first = Date.now();
+  sSave(); broadcast(); sArmSettle();
 }
 function applyEarly(pid, clueId) {
   // Pressed before the unlock. Only counts if, on the TV, this clue is up and buzzers are still locked.
@@ -428,7 +467,7 @@ function sCmd(m) {
     }
     case 'toggle':
       if (st.phase !== 'clue' || st.dd) return;
-      if (st.open) sSet({open: false}); else { sSet({open: true, round: st.round || newId()}); sound('open'); }
+      if (st.open) sSet({open: false}); else { sSet({open: true, round: st.round || newId()}); S.game.buzz.openAt = Date.now(); S.game.buzz.seen = {}; S.game.buzz.seenT = {}; sSave(); sArmSettle(); sound('open'); }
       break;
     case 'clearbuzz': if (st.phase === 'clue') sSet({open: false, round: ''}); break;
     case 'right': {
@@ -716,6 +755,8 @@ function onConn() {
   }
   render();
 }
+// Tell the TV the unlock reached this phone (ms −1 means "seen, not pressed"), so it knows how long to wait for us.
+const sendSeen = round => { if (CL.live) rdb.ref(cBase() + '/buzz/' + myUid).set({round, ms: -1, t: Date.now() + '-' + Math.random().toString(36).slice(2, 6)}).catch(() => {}); };
 function sendBuzz(round, ms) {
   rdb.ref(cBase() + '/buzz/' + myUid).set({round, ms}).catch(() => {
     note = `Your buzz didn't reach the TV. Tell the host your time: ${(ms / 1000).toFixed(3)} s`; paintBuzz();
@@ -737,7 +778,7 @@ function syncBuzz() {
     if (st.round === doneRound) { buzzState = 'sent'; paintBuzz(); return; }
     if (armedRound !== st.round) {
       const rd = st.round, pen = earlyFor === st.clueId;
-      earlyFor = null; armedRound = rd; buzzState = 'wait'; paintBuzz();
+      earlyFor = null; armedRound = rd; buzzState = 'wait'; paintBuzz(); sendSeen(rd);
       // The clock starts on the frame where the unlocked buzzer is drawn on THIS screen.
       requestAnimationFrame(() => {
         if (armedRound !== rd) return;
@@ -766,7 +807,9 @@ function paintBuzz() {
 function press(e) {
   if (e) e.preventDefault();
   if (buzzState === 'live' && armedRound) {
-    const ms = Math.max(0, Math.round(performance.now() - t0)), rd = armedRound;
+    // Use the moment the finger touched the screen, not when this code got to run (a busy phone can lag).
+    const now = performance.now(), ts = e && e.timeStamp > 0 && e.timeStamp <= now + 1 && e.timeStamp >= t0 ? e.timeStamp : now;
+    const ms = Math.max(0, Math.round(ts - t0)), rd = armedRound;
     armedRound = null; doneRound = rd; myMs = ms; buzzState = 'sent'; note = ''; paintBuzz();
     try { navigator.vibrate && navigator.vibrate(40); } catch (x) {}
     sendBuzz(rd, ms);
@@ -954,12 +997,12 @@ function renderHostRemote() {
     h += clueBox(true);
     h += `<button class="big ${st.open ? 'bad' : 'ok'}" data-c="toggle">${st.open ? 'Lock buzzers' : 'Unlock buzzers'}</button>`;
     const list = d.buzz;
-    h += `<div class="lab">${list.length ? (d.settled ? 'Fastest reaction first' : 'Waiting a moment for slower phones…') : st.open ? 'Buzzers open, waiting for buzzes' : 'Read the clue aloud, then unlock.'}</div>`;
+    h += `<div class="lab">${list.length ? (d.settled ? 'Fastest reaction first' : arr(d.waitFor).length ? `Waiting for slower phones: ${arr(d.waitFor).map(esc).join(', ')}…` : 'Waiting a moment for slower phones…') : st.open ? 'Buzzers open, waiting for buzzes' : 'Read the clue aloud, then unlock.'}</div>`;
     let rank = 0;
     h += list.map(p => {
       if (!p.out) rank++;
       const top = d.settled && !p.out && rank === 1;
-      return `<div class="br${top ? ' top' : ''}${p.out ? ' x' : ''}"><span class="rk">${p.out ? '✗' : rank}</span><span>${esc(p.name)}</span><span class="ms">${(p.ms / 1000).toFixed(3)} s</span>` +
+      return `<div class="br${top ? ' top' : ''}${p.out ? ' x' : ''}"><span class="rk">${p.out ? '✗' : rank}</span><span>${esc(p.name)}</span><span class="ms">${(p.ms / 1000).toFixed(3)} s${p.lag != null && p.lag >= 1000 ? `<small class="lag" title="How long the unlock took to reach this phone and come back. Their time doesn't include it.">lag ${(p.lag / 1000).toFixed(1)} s</small>` : ''}</span>` +
         (p.out ? '<span></span><span></span>' : `<button class="ok" data-c="right" data-id="${esc(p.id)}" aria-label="${esc(p.name)} is right">✓</button><button class="bad" data-c="wrong" data-id="${esc(p.id)}" aria-label="${esc(p.name)} is wrong">✗</button>`) + '</div>';
     }).join('');
     const outNoBuzz = (st.locked || []).filter(id => !list.some(p => p.id === id)).map(id => d.players.find(p => p.id === id)?.name).filter(Boolean);

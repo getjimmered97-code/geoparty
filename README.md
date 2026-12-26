@@ -6,7 +6,7 @@ A party trivia game that plays like a Jackbox game:
 - **The host's phone**: a remote with all the controls (pick clues, unlock buzzers, mark answers right or wrong).
 - **Everyone else's phone**: their score, their place and a big buzzer.
 
-Buzzes are ranked by **reaction time**: how fast each person pressed after *their own* buzzer unlocked. A slow phone or a Wi-Fi hiccup doesn't cost anyone the buzz.
+Buzzes are ranked by **reaction time**: how fast each person pressed after the buzzer unlocked *on their own phone*. When you tap Unlock doesn't matter, only when their phone actually showed it, so a slow phone or a Wi-Fi hiccup doesn't cost anyone the buzz.
 
 It's a static site (`index.html`, `style.css`, `app.js`, `firebase-config.js`) plus a free **Firebase Realtime Database** that passes messages between the TV and the phones. Nobody needs an account: every device signs in to Firebase anonymously in the background.
 
@@ -42,7 +42,7 @@ Import the same repo at vercel.com (**Add New → Project**), keep the framework
 3. **Players** go to the address on the TV, choose **Join as a player**, and type the 4-digit code and their name. Their names pop up on the TV.
 4. On your remote, choose the game and press **Start game**. The board appears on the TV.
 5. Tap a clue on your remote. It fills the TV. Read it aloud, then press **Unlock buzzers**. The TV's frame lights up, and players' buzzers turn red.
-6. Your remote lists buzzes fastest-first, in seconds. After ~1.5 s, so slower phones can report in, the fastest player's name pops up on the TV.
+6. Your remote lists buzzes fastest-first, in seconds. The TV waits for slower phones before the fastest player's name pops up: at least 2.5 s after the first buzz, longer for any phone whose unlock arrived late (your remote says who it's waiting for), and never more than 6 s. If everyone has buzzed, it shows right away. A buzz from a phone with a slow connection shows its lag in gold, which isn't counted in their time.
    - ✓ adds the points. The TV shows the answer and then the **leaderboard**.
    - ✗ takes the points away and puts that player out for this clue. The next-fastest moves to the top, and anyone who hasn't buzzed can still buzz.
    - **Pressing early costs points:** every press before the unlock takes $100 off that player's score. It also delays their buzzer by ¼ second once it unlocks, like the real show. Your remote shows who pressed early and how many times.

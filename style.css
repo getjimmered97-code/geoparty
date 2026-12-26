@@ -259,3 +259,4 @@ textarea{resize:vertical;min-height:64px}
 .ddbox{display:inline-flex;flex-direction:row;align-items:center;gap:6px;margin-left:auto;font-family:Inter;font-size:13px;font-weight:600;color:#cdd3ff;cursor:pointer}
 .ddbox input{width:18px;height:18px;margin:0}
 .edc.isdd{outline:2px solid #d61773}
+.ms .lag{display:block;font-size:11px;color:var(--gold)}
