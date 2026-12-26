@@ -160,7 +160,9 @@ body[data-v=play] nav,body[data-v=host] nav,body[data-v=join] nav{display:none}
 .br button{min-height:48px;min-width:52px;padding:6px 10px;font-size:20px}
 .rk{font-family:Oswald;color:var(--gold);width:1.6em;text-align:center}
 .ms{font-variant-numeric:tabular-nums;color:var(--mute);font-size:14px}
-.pr{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto auto auto;gap:6px;align-items:center}
+.pr{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:6px;align-items:center}
+.scorein{display:flex;align-items:center;gap:2px;font-family:Oswald;font-size:18px;color:var(--gold)}.scorein.neg,.scorein.neg input{color:var(--red)}
+.scorein input{width:6.5em;font-family:Oswald;font-size:18px;color:var(--gold);text-align:right;padding:6px 8px;margin:0}
 .pr button{min-width:44px;padding:6px 8px}
 .pr b{font-family:Oswald;font-size:18px;color:var(--gold);min-width:4em;text-align:right}.pr b.neg{color:var(--red)}
 .dot{width:10px;height:10px;border-radius:50%;background:#555b88}.dot.on{background:var(--grn)}
@@ -260,3 +262,6 @@ textarea{resize:vertical;min-height:64px}
 .ddbox input{width:18px;height:18px;margin:0}
 .edc.isdd{outline:2px solid #d61773}
 .ms .lag{display:block;font-size:11px;color:var(--gold)}
+.lags{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.lags .lab{flex-basis:100%}
+.lags span{font-size:13px;padding:4px 8px;border-radius:8px;background:#0a1040;font-variant-numeric:tabular-nums}
+.lags span.slow{color:var(--gold);outline:1px solid var(--gold)}

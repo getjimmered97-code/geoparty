@@ -292,6 +292,10 @@ function sRanked() {
 }
 // How long the unlock took to reach a phone and be reported back (TV → phone → TV), in ms. Null if unknown.
 const sLag = id => { const b = S.game.buzz, t = b.seen[id]; return t && b.openAt && t >= b.openAt ? t - b.openAt : null; };
+// Every player's unlock delay for the host's remote, once the buzzers have been unlocked for this clue
+const sLags = () => { const st = S.game.st, b = S.game.buzz;
+  if (st.phase !== 'clue' || !b.openAt || b.round !== st.round) return [];
+  return Object.entries(S.game.players).map(([id, p]) => ({name: p.name, lag: sLag(id), on: sOn(id), buzzed: id in b.map})); };
 // Players who could still buzz but haven't yet
 const sPending = () => { const st = S.game.st, b = S.game.buzz;
   return Object.keys(S.game.players).filter(id => sOn(id) && !(st.locked || []).includes(id) && !(id in b.map)); };
@@ -332,7 +336,7 @@ function sPub() {
 function sCtl() {
   const ids = Object.keys(S.game.players);
   return {room: S.room, st: S.game.st, board: RB(), players: sPlayers(), buzz: sRanked(),
-    settled: sSettled(), waitFor: sSettled() ? [] : sPending().map(id => S.game.players[id].name), left: sBoardLeft(), games: GS.list.map(g => ({id: g.id, name: g.name})), active: GS.active, gameName: activeGame().name,
+    settled: sSettled(), lags: sLags(), waitFor: sSettled() ? [] : sPending().map(id => S.game.players[id].name), left: sBoardLeft(), games: GS.list.map(g => ({id: g.id, name: g.name})), active: GS.active, gameName: activeGame().name,
     hasR2: hasR2(S.board), hasFinal: hasFinal(S.board), fin: S.board.final || null, ddMax: roundMax(),
     fwIn: ids.filter(id => validFw(id) != null), faIn: ids.filter(id => validFa(id) != null)};
 }
@@ -514,6 +518,7 @@ function sCmd(m) {
     case 'scores': sSet({phase: 'scores', open: false}); break;
     case 'final': sSet({phase: 'final', cur: null, open: false, round: ''}); sound('right'); break;
     case 'again': sSet({...defSt(), showKey: false}); break;   // scores and board reset, players stay, back to the lobby
+    case 'setscore': if (S.game.players[id] && Number.isFinite(+m.d)) sSet({scores: {...st.scores, [id]: Math.max(-1e7, Math.min(1e7, Math.round(+m.d)))}}); break;
     case 'adj': if (S.game.players[id]) sSet({scores: {...st.scores, [id]: (st.scores[id] || 0) + (+m.d || 0)}}); break;
     case 'kick': {
       rdb.ref('rooms/' + S.room + '/players/' + id).remove().catch(() => {});
@@ -1008,6 +1013,9 @@ function renderHostRemote() {
     const outNoBuzz = (st.locked || []).filter(id => !list.some(p => p.id === id)).map(id => d.players.find(p => p.id === id)?.name).filter(Boolean);
     if (outNoBuzz.length) h += `<div class="lab">Out: ${outNoBuzz.map(esc).join(', ')}</div>`;
     const early = Object.entries(st.early || {}).map(([id, n]) => { const p = d.players.find(x => x.id === id); return p ? `${esc(p.name)} ×${n}` : ''; }).filter(Boolean);
+    const lags = arr(d.lags);
+    if (lags.length) h += `<div class="lags"><div class="lab">Time for the unlock to reach each phone (not counted in buzz times)</div>${lags.map(p =>
+      `<span class="${p.lag != null && p.lag >= 1000 ? 'slow' : ''}">${esc(p.name)}: ${p.lag != null ? (p.lag / 1000).toFixed(2) + ' s' : !p.on ? 'offline' : p.buzzed ? 'buzzed' : 'waiting…'}</span>`).join('')}</div>`;
     if (early.length) h += `<div class="lab">Pressed early (−$${EARLY_POINTS} each): ${early.join(', ')}</div>`;
     h += `<div class="row"><button data-c="clearbuzz">Clear buzzes</button><button data-c="nobody">No one, reveal</button></div>`;
   } else if (ph === 'reveal') {
@@ -1024,12 +1032,13 @@ function renderHostRemote() {
   h += `<details class="more"${cConfirm.open ? ' open' : ''}><summary>Players and scores</summary>` +
     (ranks.length ? ranks.map(p => {
       const kick = cConfirm['kick' + p.id] > now;
-      return `<div class="pr"><span class="dot${p.on ? ' on' : ''}" title="${p.on ? 'Connected' : 'Offline'}"></span><span>${esc(p.name)}</span><b class="${p.score < 0 ? 'neg' : ''}">${money(p.score)}</b><button data-c="adj" data-d="-100" data-id="${esc(p.id)}" aria-label="Minus 100">−</button><button data-c="adj" data-d="100" data-id="${esc(p.id)}" aria-label="Plus 100">+</button><button data-c="kick" data-id="${esc(p.id)}" class="${kick ? 'bad' : ''}" aria-label="Remove ${esc(p.name)}">${kick ? 'Sure?' : '✕'}</button></div>`;
+      return `<div class="pr"><span class="dot${p.on ? ' on' : ''}" title="${p.on ? 'Connected' : 'Offline'}"></span><span>${esc(p.name)}</span><label class="scorein${p.score < 0 ? ' neg' : ''}">$<input type="number" step="1" inputmode="decimal" data-c="setscore" data-id="${esc(p.id)}" value="${p.score}" aria-label="${esc(p.name)}'s score"></label><button data-c="kick" data-id="${esc(p.id)}" class="${kick ? 'bad' : ''}" aria-label="Remove ${esc(p.name)}">${kick ? 'Sure?' : '✕'}</button></div>`;
     }).join('') : '<p class="mute">No players yet.</p>') +
     `<hr><button data-c="showkey" data-v="${st.showKey ? '' : '1'}">${st.showKey ? 'Hide host code on TV' : 'Show host code on TV'}</button>` +
     (ph !== 'lobby' ? `<button data-c="again" class="${cConfirm.again > now ? 'bad' : ''}">${cConfirm.again > now ? 'Tap again: reset scores and go to lobby' : 'Reset game and go to lobby'}</button>` : '') +
     `</details>`;
-  if (document.activeElement && document.activeElement.id === 'ddAmt' && body.contains(document.activeElement)) return;   // don't redraw while you type a wager
+  const ae = document.activeElement;
+  if (ae && (ae.id === 'ddAmt' || ae.dataset?.c === 'setscore') && body.contains(ae)) { body.__h = null; return; }   // don't redraw while you type a wager or a score
   setHTML(body, h);
 }
 $('#ctlBody').addEventListener('toggle', e => { if (e.target.matches('details.more')) cConfirm.open = e.target.open; }, true);
@@ -1052,7 +1061,17 @@ $('#ctlBody').addEventListener('click', e => {
   sendCmd(msg);
   try { navigator.vibrate && navigator.vibrate(15); } catch (x) {}
 });
-$('#ctlBody').addEventListener('change', e => { if (e.target.dataset.c === 'use') sendCmd({c: 'use', id: e.target.value}); });
+$('#ctlBody').addEventListener('change', e => {
+  if (e.target.dataset.c === 'use') sendCmd({c: 'use', id: e.target.value});
+  if (e.target.dataset.c === 'setscore') {   // type a new total, then press Enter or tap away
+    const v = e.target.value.trim();
+    if (v !== '' && Number.isFinite(+v) && CL.live) sendCmd({c: 'setscore', id: e.target.dataset.id, d: Math.round(+v)});
+    else { $('#ctlBody').__h = null; render(); }
+  }
+});
+$('#ctlBody').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset.c === 'setscore') { e.preventDefault(); e.target.blur(); } });
+$('#ctlBody').addEventListener('focusin', e => { if (e.target.dataset.c === 'setscore') setTimeout(() => e.target.select(), 0); });   // tap a score to replace it
+$('#ctlBody').addEventListener('focusout', e => { if (e.target.dataset.c === 'setscore') setTimeout(() => { $('#ctlBody').__h = null; render(); }, 0); });
 $('#ctlForm').addEventListener('submit', e => {
   e.preventDefault();
   const room = cleanCode($('#ctlCode').value), pin = cleanPin($('#ctlPin').value);
